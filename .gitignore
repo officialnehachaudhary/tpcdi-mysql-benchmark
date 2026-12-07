@@ -1,0 +1,11 @@
+# TPC toolkit (EULA: do not redistribute)
+tools/DIGen/
+
+# Generated data and logs
+data/
+*.log
+
+# Python / OS
+.venv/
+__pycache__/
+.DS_Store
