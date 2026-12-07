@@ -11,7 +11,6 @@ Ensure the following tools are installed and available on your system:
 * **Java Runtime Environment (JRE) / JDK 8+**: Required to run the TPC-DI data generator (`DIGen.jar`).
 * **MySQL Server 8.0+**: Target data warehouse engine.
 * **MySQL Client (`mysql`)**: Command-line utility for executing DDL/ETL SQL scripts.
-* **Python 3.9+ / Bash** : Depending on the orchestration scripts in your `tools/` directory.
 * **TPC-DI Official Kit**: Downloaded from [tpc.org](https://www.tpc.org/tpcdi/), containing `DIGen.jar` and the official audit verification scripts.
 
 ### Verify Installed Versions
