@@ -27,6 +27,21 @@ Source data is generated using the official Java generator (`DIGen.jar`) from th
 | **Pipe-Delimited** | `Trade.txt`, `TradeHistory.txt`, `CashTransaction.txt`, `HoldingHistory.txt`, `DailyMarket.txt`, `WatchHistory.txt` | Transactional, market, holding, and watch-list event feeds. |
 | **Reference (Pipe)** | `Date.txt`, `Time.txt`, `Industry.txt`, `StatusType.txt`, `TaxRate.txt`, `TradeType.txt` | Static lookup and calendar/time reference tables. |
 
+# Requirements for data generation
+1. Download the TPC-DI tools (DIGen v1.1.0) from https://www.tpc.org/tpcdi/
+   and unzip into `tools/DIGen/` (not committed, TPC EULA).
+2. Download Apache Commons CLI (bin zip) from
+   https://commons.apache.org/proper/commons-cli/ and unzip so this exists:
+   `tools/DIGen/commons-cli-1.11.0/commons-cli-1.11.0.jar`
+   (the DIGen download does not include it).
+3. Install Java 8 .
+
+# Generate data
+    ./scripts/generate_tpcdi_data.sh 4      # writes data/tpcdi/sf4/
+
+Do not edit `digen_report.txt`: its row counts are needed for the metric.
+
+
 ---
 
 ## 🏗️ Target Warehouse Schema
