@@ -1,4 +1,4 @@
---VALIDATION QUERIES--
+-- VALIDATION QUERIES
 
 SELECT   SK_AccountID,
          AccountID,

@@ -29,16 +29,15 @@ Source data is generated using the official Java generator (`DIGen.jar`) from th
 
 #### Requirements for data generation
 1. Download the TPC-DI tools (DIGen v1.1.0) from https://www.tpc.org/tpcdi/
-   and unzip into `tools/DIGen/` (not committed, TPC EULA).
-2. Download Apache Commons CLI (bin zip) from
-   https://commons.apache.org/proper/commons-cli/ and unzip so this exists:
-   `tools/DIGen/commons-cli-1.11.0/commons-cli-1.11.0.jar`
-   (the DIGen download does not include it).
-3. Install Java 8 .
+   and unzip into `tools/DIGen/` so that `tools/DIGen/DIGen.jar` and
+   `tools/DIGen/PDGF/` exist (TPC EULA: do not redistribute).
+   `DIGen.jar` already bundles Apache Commons CLI 1.2; no separate download is needed.
+2. Install Java 8 (on Apple Silicon: `brew install --cask zulu@8`; see `setup.md`).
 
 ##### Generate data
     ./scripts/generate_tpcdi_data.sh 4      # writes data/tpcdi/sf4/
 
+PDGF asks you to accept the TPC EULA interactively before it starts.
 Do not edit `digen_report.txt`: its row counts are needed for the metric.
 
 
@@ -97,8 +96,8 @@ This implementation addresses the core technical requirements of the TPC-DI spec
 * **TPC-DI Official Kit** (for `DIGen.jar` and audit verification scripts)
 
 ### Workflow Summary
-1. **Generate Data:** Run `DIGen.jar` with your target Scale Factor (`-sf`) to output `Batch1`, `Batch2`, and `Batch3`.
-2. **Initialize Schema:** Execute the DDL scripts to create the target MySQL database, tables, and indexes.
+1. **Generate Data:** `scripts/generate_tpcdi_data.sh <SF>` runs `DIGen.jar` and writes `Batch1`, `Batch2`, `Batch3` and the `*_audit.csv` files to `data/tpcdi/sf<SF>/`.
+2. **Initialize Schema:** Run `sql/01_create_schema.sql` to create the warehouse tables, then `scripts/load_audit.sh <SF>` to load the expected audit values into `Audit`.
 3. **Run Historical Load (`Batch1`):** Load reference tables, dimensions (SCD2), and initial fact tables.
 4. **Run Incremental Loads (`Batch2` & `Batch3`):** Process incremental updates and delta files sequentially.
-5. **Run Audit:** Execute the TPC-DI audit scripts and verify zero discrepancies against the reference audit results.
+5. **Run Audit:** Run the TPC-DI visibility/validation queries (`sql/tpcdi_visibility_*.sql`, `sql/tpcdi_validation.sql`) and the audit checks, and verify zero discrepancies against the reference audit results.

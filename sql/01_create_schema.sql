@@ -1,4 +1,14 @@
---DATA WAREHOUSE SCHEMA CREATION--
+-- DATA WAREHOUSE SCHEMA CREATION
+--
+-- Usage: mysql tpcdi < sql/01_create_schema.sql
+-- Re-runnable: drops and recreates every TPC-DI table. bench_timing is kept
+-- across runs (CREATE TABLE IF NOT EXISTS) so benchmark history survives.
+
+DROP TABLE IF EXISTS
+  DimDate, DimTime, Industry, StatusType, TaxRate, TradeType,
+  DimBroker, DimCompany, DimSecurity, DimCustomer, DimAccount, DimTrade,
+  FactCashBalances, FactHoldings, FactMarketHistory, FactWatches,
+  Financial, Prospect, DImessages, Audit;
 
 CREATE TABLE DimDate (
   SK_DateID INT NOT NULL PRIMARY KEY,
@@ -108,7 +118,7 @@ CREATE TABLE DimSecurity (
   SharesOutstanding BIGINT NOT NULL,
   FirstTrade DATE NOT NULL,
   FirstTradeOnExchange DATE NOT NULL,
-  Dividend FLOAT NOT NULL,
+  Dividend DECIMAL(10,2) NOT NULL,
   IsCurrent BIT NOT NULL,
   BatchID SMALLINT NOT NULL,
   EffectiveDate DATE NOT NULL,
@@ -173,7 +183,6 @@ CREATE TABLE DimTrade (
   SK_CloseDateID INT,
   SK_CloseTimeID INT,
   Status CHAR(10) NOT NULL,
-  DT CHAR(12) NOT NULL,
   Type CHAR(12) NOT NULL,
   CashFlag BIT NOT NULL,
   SK_SecurityID INT NOT NULL,
@@ -225,7 +234,7 @@ CREATE TABLE FactMarketHistory (
   ClosePrice DECIMAL(8,2) NOT NULL,
   DayHigh DECIMAL(8,2) NOT NULL,
   DayLow DECIMAL(8,2) NOT NULL,
-  Volume INT NOT NULL,
+  Volume BIGINT NOT NULL,
   BatchID SMALLINT NOT NULL
 );
 
@@ -242,14 +251,14 @@ CREATE TABLE Financial (
   FI_YEAR SMALLINT NOT NULL,
   FI_QTR TINYINT NOT NULL,
   FI_QTR_START_DATE DATE NOT NULL,
-  FI_REVENUE FLOAT NOT NULL,
-  FI_NET_EARN FLOAT NOT NULL,
-  FI_BASIC_EPS FLOAT NOT NULL,
-  FI_DILUT_EPS FLOAT NOT NULL,
-  FI_MARGIN FLOAT NOT NULL,
-  FI_INVENTORY FLOAT NOT NULL,
-  FI_ASSETS FLOAT NOT NULL,
-  FI_LIABILITY FLOAT NOT NULL,
+  FI_REVENUE DECIMAL(15,2) NOT NULL,
+  FI_NET_EARN DECIMAL(15,2) NOT NULL,
+  FI_BASIC_EPS DECIMAL(10,2) NOT NULL,
+  FI_DILUT_EPS DECIMAL(10,2) NOT NULL,
+  FI_MARGIN DECIMAL(10,2) NOT NULL,
+  FI_INVENTORY DECIMAL(15,2) NOT NULL,
+  FI_ASSETS DECIMAL(15,2) NOT NULL,
+  FI_LIABILITY DECIMAL(15,2) NOT NULL,
   FI_OUT_BASIC BIGINT NOT NULL,
   FI_OUT_DILUT BIGINT NOT NULL
 );
@@ -280,7 +289,7 @@ CREATE TABLE Prospect (
   OwnOrRentFlag CHAR(1),
   Employer VARCHAR(30),
   NumberCreditCards INT,
-  NetWorth INT,
+  NetWorth BIGINT,
   MarketingNameplate VARCHAR(100)
 );
 
@@ -294,7 +303,7 @@ CREATE TABLE DImessages (
 );
 
 -- Benchmark bookkeeping (not part of the TPC-DI schema)
-CREATE TABLE bench_timing (
+CREATE TABLE IF NOT EXISTS bench_timing (
   run_id VARCHAR(40) NOT NULL,
   scale_factor DECIMAL(6,3) NOT NULL,
   batch_id SMALLINT NOT NULL,
@@ -304,11 +313,12 @@ CREATE TABLE bench_timing (
   rows_processed BIGINT
 );
 
-
+-- Expected values shipped with the generated data (*_audit.csv),
+-- loaded by sql/03_Audit_queries.sql
 CREATE TABLE Audit (
     DataSet   CHAR(20)      NOT NULL,
     BatchID   INT           NULL,
-    [Date]    DATE          NULL,
+    `Date`    DATE          NULL,
     Attribute CHAR(50)      NOT NULL,
     Value     BIGINT        NULL,
     DValue    DECIMAL(15,5) NULL
