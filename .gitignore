@@ -4,6 +4,7 @@
 # Generated data and logs
 data/
 *.log
+tools/DIGen/PDGF/logs/
 
 # Python / OS
 .venv/
