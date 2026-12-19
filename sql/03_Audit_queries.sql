@@ -1,4 +1,4 @@
---Insert _audit.csv files inside the 
+--Insert all _audit.csv files of Batch 1 inside the Audit Table.
 
 setopt local_options null_glob
 
