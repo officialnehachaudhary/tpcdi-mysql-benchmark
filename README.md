@@ -26,7 +26,6 @@ and checked with the official TPC-DI visibility, validation and audit queries.
     - [ ] Clause 4.5.12
 - [ ] Batch 2/3 (incremental) load
     - [ ] Clause 4.6
-- [ ] Audit validation
 - [ ] Benchmark at 4 scale factors
 - [ ] Report
 
