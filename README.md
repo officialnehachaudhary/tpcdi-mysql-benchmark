@@ -65,17 +65,16 @@ tpcdi-mysql-benchmark/
 │           ├── Batch2/             # Incremental Update 1 (BatchID = 2)
 │           └── Batch3/             # Incremental Update 2 (BatchID = 3)
 └── sql/
-    └── di/
-        ├── 01_create_schema.sql
-        ├── 02_validation.sql
-        ├── 03_audit_queries.sql
-        ├── 04_load_references.sql
-        ├── 05_Clause451.sql
-        ├── 05_Clause452.sql
-        ├── 05_Clause453.sql
-        ├── 05_Clause454.sql
-        ├── 05_Clause455.sql
-        └── 05_Clause456.sql
+    ├── 01_create_schema.sql
+    ├── 02_validation.sql
+    ├── 03_audit_queries.sql
+    ├── 04_load_references.sql
+    ├── 05_Clause451.sql
+    ├── 05_Clause452.sql
+    ├── 05_Clause453.sql
+    ├── 05_Clause454.sql
+    ├── 05_Clause455.sql
+    └── 05_Clause456.sql
 
 ```
 
