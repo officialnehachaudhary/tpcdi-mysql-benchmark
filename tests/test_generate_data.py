@@ -82,8 +82,11 @@ class DatasetValidationTests(unittest.TestCase):
             run.assert_called_once_with(
                 ["docker", "compose", "--profile", "tools", "run", "--rm", "digen", "4"],
                 cwd=self.root, stdin=generate_data.subprocess.PIPE,
+                stdout=generate_data.subprocess.PIPE, stderr=generate_data.subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace",
             )
-            validate.assert_called_once_with(self.root / "data" / "tpcdi" / "sf4", 4)
+            validate.assert_called_once_with(
+                self.root / "data" / "tpcdi" / "sf4", 4, ignore_generation_marker=True)
 
     def test_failed_generator_is_reported_without_validating_output(self):
         with patch.object(generate_data, "ROOT", self.root), \
@@ -93,6 +96,24 @@ class DatasetValidationTests(unittest.TestCase):
             with self.assertRaises(generate_data.subprocess.CalledProcessError):
                 generate_data.generate_or_reuse(4)
             validate.assert_not_called()
+            self.assertTrue((self.root / "data" / "tpcdi" / ".sf4_generation_incomplete").exists())
+
+    def test_java_thread_exception_rejects_even_successful_exit(self):
+        with patch.object(generate_data, "ROOT", self.root), \
+             patch.object(generate_data.subprocess, "Popen") as run, \
+             patch.object(generate_data, "validate_dataset") as validate:
+            process = run.return_value.__enter__.return_value
+            process.stdout = iter(["Exception in thread \"writer\" java.nio.BufferOverflowException\n"])
+            process.wait.return_value = 0
+            with self.assertRaisesRegex(RuntimeError, "uncaught thread exception"):
+                generate_data.generate_or_reuse(4)
+            validate.assert_not_called()
+            self.assertTrue((self.root / "data" / "tpcdi" / ".sf4_generation_incomplete").exists())
+
+    def test_generation_marker_prevents_reuse(self):
+        (self.dataset.parent / ".sf3_generation_incomplete").touch()
+        with self.assertRaisesRegex(ValueError, "generation failure marker"):
+            generate_data.validate_dataset(self.dataset, 3)
 
 
 if __name__ == "__main__":

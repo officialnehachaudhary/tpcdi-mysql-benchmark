@@ -415,6 +415,81 @@ write the specified messages. Resolve and validate all references before a
 transactional update. Check Batch2 and Batch3 separately on isolated SF3
 warehouses, with fixtures for same-day repeated changes and propagation.
 
+**Customer/account/prospect progress:** SF3 Batch2 and Batch3 were applied
+sequentially in an isolated dimension-test warehouse. Batch2 produced 19
+customer versions and 44 account versions; Batch3 produced 22 and 57. Both
+batches processed 14,982 prospect rows, including 18 new and 27 changed rows.
+Source event counts matched the selected generated audit inputs. Checked
+dimension histories have no gaps or duplicate day versions, and all account
+versions remain within their customer-version dates. More qualification and
+end-to-end testing is required.
+
+**Incremental cash starting plan:** validate insert-only CDC records and
+ordering, then group amounts by natural account and batch date. Find the latest
+prior balance across account versions, resolve the current account/customer and
+batch date keys, and insert once per affected account in a transaction.
+Reject missing or ambiguous keys, incorrect audit counts, repeated batches and
+future-dated transactions; check positive and negative changes and account
+version boundaries before reconciling SF3 batches.
+
+**Incremental cash progress:** sequential SF3 batches produced 199 balances
+from 199 transactions and 184 balances from 188 transactions. An independent
+natural-account calculation matched every balance, including prior balances
+across surrogate-key changes; a repeat run matched those reconciled results.
+An opt-in MySQL fixture covers missing accounts, replay and future balances.
+
+**Incremental holdings starting plan:** validate insert-only ordered holding
+CDC records and the generated source count; resolve each current trade's
+completed values and retain one row per source event in the current batch.
+Reject missing trades, incomplete trades, conversion warnings and replay;
+insert atomically. Test negative holdings and repeated current trades, then
+verify both SF3 batches after incremental trade loading is available.
+
+**Incremental holdings progress:** SF3 Batch2 and Batch3 loaded 218 and 208
+holding records. Source identifiers and quantities matched every loaded row;
+current-trade keys, close times and prices had no mismatches.
+
+**Incremental trade starting plan:** validate ordered trade CDC records,
+amounts and generated audit counts. Process inserts and updates in source order
+within one transaction. New trades resolve current account/security and
+creation keys; updates retain their original keys and batch while applying
+status, close time and financial fields. Emit specified alerts per event and
+a nonstandard operational replay marker. Test multiple changes per trade,
+cross-version keys, failed lookups, rollback and both SF3 batches.
+
+**Incremental trade progress:** SF3 Batch2 applied 570 events, including 214
+new trades; Batch3 applied 546 events, including 214 new trades. Independent
+checks reconciled the final state of all 686 affected trade IDs, including
+source fields, create/close times and preserved historical dimension keys.
+MySQL fixtures covered rollback, event order, exact alerts and replay refusal.
+
+**Incremental watch starting plan:** validate insert-only DSN-ordered watch
+events and audit counts. Process activations and cancellations atomically in
+order; resolve current keys when placing, but find an open placement by
+natural customer/symbol across historical versions when cancelling. Reject
+ambiguous or invalid sequences and replay using a nonstandard load marker.
+Check same-day reactivation, key changes and both SF3 batches.
+
+**Incremental watch progress:** each SF3 batch applied 2,098 events, including
+1,679 activations. Independent replay checked all 4,196 events across 4,193
+natural watch keys, including placements, removals, batch IDs and dimension
+keys. Fixtures covered same-day reactivation, rollback and replay refusal.
+
+**Incremental market starting plan:** validate insert-only CDC and audit
+counts, check that prior historical and incremental market facts exist, and
+process new dates in chronological order. Compute year extremes from the
+warehouse's earlier facts across security versions plus the incoming row,
+breaking ties by earliest date. Resolve current security/company keys, derive
+earnings using the documented historical interpretation, and write alerts in
+the same transaction. Reject duplicate or out-of-order facts and replay; test
+cross-version ties, missing earnings and both SF3 batches.
+
+**Incremental market evidence:** Both SF3 batches loaded 1,788 rows each into
+`tpcdi_sf3_770bdbfbe200440a914ad0c56639cf90`. An independent source replay
+checked all 3,576 prices, volumes, rolling extrema and tie dates, EPS, yield,
+batch IDs and current dimension keys. No market alert or diagnostic was
+emitted in these batches. This is not qualification against the TPC kit.
+
 **Gate:** SF3 completes both batches; tests cover inserts, repeated same-day
 updates, history overlaps, one current version, temporal lookups, financial
 boundaries, watch events, and exact relevant messages.
@@ -426,6 +501,31 @@ orchestration and test evidence. Run initialization, historical load, both
 increments, validation/PCR and automated audit in the required order. Execute
 visibility queries from a separate session at the specified cadence. Record
 all audit results and distinguish unavailable checks from passes.
+
+**Implementation plan:** use the shared loader functions once per fresh,
+retained run database; validate and record PCRs at initialization and each
+batch boundary. A separately connected visibility worker runs during both
+incremental batches, records query start times, reports missed cadence or
+worker errors, and runs visibility 1 once more at the audit boundary. Persist
+per-run status as each phase changes, including failures and interruptions.
+Read DIGen's three row totals and calculate the derived metric only when all
+four PCRs and positive timings are present. Export CSV rows and PNG charts from
+real completed measurements; retain failures and missing metrics explicitly.
+The benchmark calls the shared load once; the main command generates data then
+calls the benchmark once. Cleanup previews only managed results and requires
+explicit confirmation, rejecting links and paths outside the results root.
+Use selection defaults consistently, with per-scale failure reporting.
+
+**Known divergence:** existing loaders rely on the Audit table as a source
+count guard before and during loading, whereas clause 7.2.6 loads audit inputs
+in the automated audit phase. Until redesigned and independently qualified,
+this ordering and the unavailable audit query prevent an official result.
+
+**Generation failure:** SF5's generator emitted a background
+`BufferOverflowException`; its retained dataset is marked untrusted and
+preflight refuses to reuse it. New runs retain a failure marker across process
+failure, uncaught Java thread exceptions, and unsuccessful structural checks.
+Do not silently remove or regenerate this data.
 
 Use DIGen row counts and phase completion records for spec-derived timing:
 `E_H = CT1 - CT0`, `E_I1 = CT2 - CT1`, `E_I2 = CT3 - CT2`,

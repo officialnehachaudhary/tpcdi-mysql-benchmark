@@ -4,6 +4,7 @@
 
 # Generated data and logs
 data/
+results/
 *.log
 
 # Python / OS

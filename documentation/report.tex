@@ -10,8 +10,10 @@
 This project investigates the implementation of a TPC-DI-based brokerage
 data warehouse on MySQL. The intended workload combines generated historical
 and incremental data from heterogeneous source formats. The implementation
-and evaluation are in progress. [Replace this sentence with verified results
-and principal limitations after the experiments.]
+Individual SF3 loads and selected SF6 dimensions have been checked against
+their source data. The official audit, qualification comparison and complete
+multi-scale evaluation remain outstanding; these results are therefore not
+an official TPC benchmark.
 \end{abstract}
 \tableofcontents
 
@@ -114,8 +116,15 @@ market load produced 1,282,768 rows with matching daily source aggregates;
 3,660 rows across five securities were independently checked for rolling
 extremes, earnings and yield. The quarter-availability interpretation requires
 qualification comparison. These checks do not establish incremental-load
-correctness or an end-to-end audit. An attempted SF4 generation failed before
-the generator input handling was corrected; its incomplete output was retained.
+correctness in general or an end-to-end audit. Both incremental SF3 batches
+were also reconciled independently: 383 cash balances from 387 transactions,
+686 distinct affected trade IDs, 426 holding rows, 4196 watch events, and
+3576 market rows. Every incremental market row was checked against source
+prices, volume, rolling extrema, earnings, yield, and current dimension keys.
+MySQL fixtures exercised failure and replay paths for the implemented facts.
+These checks do not replace qualification data or the official audit.
+An attempted SF4 generation failed before the generator input handling was
+corrected; its incomplete output was retained and will not be overwritten.
 
 \subsubsection{Qualification-oriented checks}
 TPC-DI specifies SF5 for its qualification environment and provides for
@@ -126,16 +135,22 @@ describe an unexecuted check as passed.]
 \section{Experimental methodology}
 \subsection{Environment and workload}
 The intended experiment uses scale factors 3, 4, 5, 6 and 10, with one or more
-fresh runs per scale factor. [Record actual hardware, operating system, MySQL,
-Python, Java, generator version, configuration, run count and input provenance.]
+fresh runs per scale factor. The supplied infrastructure uses MySQL 8.4 and
+Java 8 containers. Experiment records should capture the actual operating
+system, Python, MySQL configuration, generator report, run count and input
+provenance. [Add the tested hardware and completed run records.]
 
 \subsubsection{Timing and metrics}
 Phase completion records and generator-reported input row counts support the
-specification's throughput calculation. Incremental throughput uses a minimum
-denominator of 1800 seconds, and the combined metric is the truncated geometric
-mean of historical throughput and the smaller incremental throughput. [Record
-the actual measurement boundaries, formulas, compliance limitations and
-observed timings.]
+specification's throughput calculation. If $CT_0,\ldots,CT_3$ denote the
+initialization and batch completion timestamps, then $E_H=CT_1-CT_0$ and
+$E_{I1}=CT_2-CT_1$, $E_{I2}=CT_3-CT_2$. With DIGen source counts
+$R_H,R_{I1},R_{I2}$, throughput is $T_H=R_H/E_H$ and
+$T_{Ii}=R_{Ii}/\max(E_{Ii},1800)$. The derived value is
+$\mathrm{trunc}(\sqrt{T_H\min(T_{I1},T_{I2})})$. Increments exceeding
+3600 seconds and visibility gaps exceeding 300 seconds must be flagged.
+These calculations do not make a measurement an official result. [Add
+actual phase timestamps and observed timings after end-to-end verification.]
 
 \section{Results and discussion}
 \subsection{Correctness and performance results}
@@ -144,17 +159,29 @@ throughputs, CSV result tables and PNG charts. Identify failed, missing and
 incomplete runs explicitly.]
 
 \subsubsection{Threats to validity}
-[Discuss environment variability, workload size, single-run uncertainty,
-unavailable reference checks and any implementation deviations. Draw
-conclusions only from the evidence collected.]
+The official audit and qualification comparison are unavailable, so source
+reconciliation and fixture results cannot establish complete correctness.
+The implementation loads generated audit inputs during historical loading to
+support count guards, earlier than the audit phase prescribed by the
+specification. The financial table does not retain posting dates, so the
+current earnings-availability interpretation requires comparison with the
+qualification data. Customer gender and tier handling also need comparison.
+Shared-host contention, cache state, storage settings and a small number of
+runs can materially change timing. Missing measurements must not be reported
+as zeros or used to infer scaling.
 
 \section{Conclusion}
 \subsection{Findings and limitations}
-[Summarize verified accomplishments and remaining limitations after experiments.
-Do not present planned behavior as an observed result.]
+Independently checked SF3 historical and incremental transformations cover
+multiple input formats, temporal dimensions and fact derivations. The strongest
+current evidence consists of source-level reconciliation and transactional
+MySQL fixtures; it does not demonstrate official compliance or complete
+end-to-end correctness. Multi-scale performance conclusions remain pending.
 
 \subsubsection{Future work}
-[Identify improvements supported by observed issues and measurements.]
+Obtain the licensed audit and qualification tools, compare SF5 output, resolve
+the documented transformation interpretations and audit-ordering deviation,
+then repeat scale experiments on a controlled system and report variation.
 
 \section{Reproduction and references}
 \subsection{Reproduction}

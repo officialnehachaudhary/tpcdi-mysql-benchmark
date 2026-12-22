@@ -22,6 +22,22 @@ def _prior_year(day):
         return day.replace(year=day.year - 1, day=28)
 
 
+def validate_market_fields(fields):
+    if len(fields) != 6:
+        raise ValueError(f"expected 6 fields, found {len(fields)}")
+    day_text, symbol, close, high, low, volume = fields
+    day = date.fromisoformat(day_text)
+    if day.isoformat() != day_text or not symbol or len(symbol) > 15:
+        raise ValueError("invalid market date or symbol")
+    close_value = parse_number(close, 8, 2)
+    high_value = parse_number(high, 8, 2)
+    low_value = parse_number(low, 8, 2)
+    volume_value = parse_number(volume, 12, 0)
+    if min(close_value, high_value, low_value) <= 0 or volume_value < 0:
+        raise ValueError("market prices must be positive and volume nonnegative")
+    return high_value, low_value, volume_value
+
+
 def prepare_market(path, database_path, output_path):
     """Validate, sort and annotate market rows with rolling price extremes."""
     records = 0
@@ -35,18 +51,8 @@ def prepare_market(path, database_path, output_path):
                 reader = csv.reader(stream, delimiter="|", quoting=csv.QUOTE_NONE, strict=True)
                 for fields in reader:
                     try:
-                        if len(fields) != 6:
-                            raise ValueError(f"expected 6 fields, found {len(fields)}")
+                        high_value, low_value, volume_value = validate_market_fields(fields)
                         day_text, symbol, close, high, low, volume = fields
-                        day = date.fromisoformat(day_text)
-                        if day.isoformat() != day_text or not symbol or len(symbol) > 15:
-                            raise ValueError("invalid market date or symbol")
-                        close_value = parse_number(close, 8, 2)
-                        high_value = parse_number(high, 8, 2)
-                        low_value = parse_number(low, 8, 2)
-                        volume_value = parse_number(volume, 12, 0)
-                        if min(close_value, high_value, low_value) <= 0 or volume_value < 0:
-                            raise ValueError("market prices must be positive and volume nonnegative")
                         connection.execute(
                             "INSERT INTO market VALUES (?,?,?,?,?,?)",
                             (symbol, day_text, close, int(high_value * 100),

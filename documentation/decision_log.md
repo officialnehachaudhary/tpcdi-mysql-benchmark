@@ -5,6 +5,41 @@ files and specification sections, refine the phase plan, and add decisions
 with context, alternatives, consequences, and verification. Record changes to
 earlier decisions rather than silently replacing them.
 
+## D31: Incremental market reconciliation and benchmark boundary
+
+- **Evidence:** SF3 incremental batches 2 and 3 loaded 1,788 rows each in
+  `tpcdi_sf3_770bdbfbe200440a914ad0c56639cf90`. Independent replay checked
+  all 3,576 inputs, prices, volumes, yearly extrema and tie dates, EPS, yield,
+  batch IDs and current dimension keys. No market alert or diagnostic was
+  emitted; fixtures separately exercise missing and zero earnings.
+- **Decision:** retain the existing preloaded audit inputs for loader count
+  guards and make the divergence from clause 7.2.6 explicit. Do not equate
+  count checks with the unavailable official audit.
+- **Alternative:** redesign every loader to read audit counts without using
+  the warehouse Audit table, then load it only during the audit phase.
+- **Consequence:** orchestration can produce reproducible academic measurements
+  but not a conforming benchmark run without that redesign and qualification.
+- **Verification:** include audit availability and this deviation in output and
+  report only measured results; independently verify PCRs and visibility.
+- **Regression:** 82 tests passed with `TPCDI_MYSQL_INTEGRATION=1`, including
+  all three opt-in integration fixtures; the default run passed with those
+  three skipped.
+
+## D32: Generator background-thread failure
+
+- **Evidence:** SF5 generation emitted a Java `BufferOverflowException` from
+  the cash-transaction writer. This can occur in a background thread, so the
+  process exit status alone is not reliable evidence of complete output.
+- **Decision:** retain the SF5 output and mark it untrusted; preflight refuses
+  to reuse a dataset with a generation-failure marker. New generation keeps
+  a marker until the process exits, no uncaught thread exception was reported,
+  and structural validation succeeds.
+- **Alternative:** delete the output and retry automatically.
+- **Consequence:** incomplete or failed datasets require explicit inspection
+  and a separately authorized recovery, not an automatic overwrite.
+- **Verification:** unit tests exercise the thread-exception/successful-exit
+  case, marker persistence, and preflight refusal.
+
 ## D01: Academic scope and claims
 
 - **Decision:** implement and evaluate a reproducible TPC-DI-based MySQL
@@ -518,3 +553,113 @@ earlier decisions rather than silently replacing them.
 - **Verification:** small repeated-update/propagation/unchanged-prospect
   fixtures, then Batch2 and Batch3 SF3 checks against generated audit counts,
   temporal invariants and required status messages.
+  In `tpcdi_sf3_39aceaffea894e73b6b2b0db8d3e321c`, Batch2 created 19 customer
+  and 44 account versions; Batch3 created 22 and 57. Each processed 14,982
+  prospect rows, including 18 inserts and 27 changed rows. Selected CDC and
+  prospect source counts matched their audit inputs; checks found no history
+  gaps, duplicate natural-key/day versions, or invalid customer/account date
+  ranges. Prospect messages and Batch2's one invalid-tier alert were checked.
+  These checks do not constitute a qualification or official audit.
+
+## Phase 5: Incremental cash plan
+
+- **Context:** clause 4.6.8 uses the batch date and current account/customer
+  keys, while the previous balance must be found across account versions.
+- **Decision:** validate insert-only ordered CDC input and audited source count,
+  aggregate by natural account, and add each delta to the latest earlier
+  balance for that account. Resolve current keys and batch date unambiguously,
+  and insert facts atomically with explicit duplicate/future-date rejection.
+- **Alternative:** add to balances independently by surrogate account key.
+- **Verification:** test same-day netting, negative changes, key changes,
+  missing joins and repeat-batch refusal; reconcile both SF3 batches.
+  The opt-in fixture
+  `$env:TPCDI_MYSQL_INTEGRATION='1'; py -m unittest discover -s tests -p 'test_load_incremental_cash.py' -v`
+  verified netting, a negative balance, an account-version change, missing
+  joins, nonempty-batch replay and future-balance refusal. In SF3 warehouse
+  `tpcdi_sf3_2f067dfd37b64c8d80da32e12bf5e421`, Batch2 produced 199 daily
+  balances from 199 transactions and Batch3 produced 184 from 188. An
+  independent source calculation matched every balance and temporal key.
+  The final loader repeated both batches in
+  `tpcdi_sf3_5061ac3293054d558a28092afb89e778` with no differences from the
+  independently reconciled results. These are not official audit results.
+
+## Phase 5: Incremental holdings plan
+
+- **Context:** clauses 4.6.9 and 2.2.2.9 describe insert-only, DSN-ordered
+  holding changes whose keys and price come from the current DimTrade record.
+- **Decision:** reuse historical holding-field validation and temporal trade
+  resolution for incremental inserts, preserving each source event and using
+  the current batch ID. Refuse missing/incomplete trades and nonempty replay.
+- **Verification:** MySQL fixtures for repeated current trades, negative
+  holdings and rollback; SF3 Batch2/3 source reconciliation is dependent on
+  the not-yet-implemented incremental trade loader.
+  Unit tests and an opt-in MySQL fixture now pass, including source-order
+  validation, repeated current trades, negative holdings, missing trades and
+  replay rejection. The SF3 incremental warehouse
+  `tpcdi_sf3_9866df2f63764f87af93d6595f954ae4` loaded 218 Batch2 and 208
+  Batch3 holding events. All source identifiers and quantities matched, and
+  checks found no differences from the corresponding trade keys and prices.
+
+## Phase 5: Incremental trade plan
+
+- **Context:** clause 4.6.7 requires DSN-ordered inserts and updates, original
+  account/security keys and BatchID retained on updates, closure timestamps,
+  and commission/fee alerts.
+- **Decision:** apply validated events in source order in one MySQL
+  transaction. Use current dimensions for new trades, retain prior keys for
+  updates, and add an operational `LoadMarker` message to reject replay.
+- **Alternative:** apply only the final source row, losing intermediate alert
+  conditions or processing updates before their insert.
+- **Consequences:** one SQL update per event may be slower at larger scales;
+  timings must measure this. The additional nonstandard message type is
+  permitted by clause 3.2.8 and is not an official audit result.
+- **Verification:** fixture insert/update/close sequences, changed dimension
+  versions, missing references, exact alerts and rollback; then SF3 Batch2/3.
+  MySQL fixtures verified insert/update/close sequencing, preservation of
+  preexisting keys and BatchID, exact alert text, missing-trade rollback and
+  replay rejection. SF3 Batch2 applied 570 events, including 214 inserts;
+  Batch3 applied 546 events, including 214 inserts. Independent comparison
+  checked final source fields, create/close times and retained historical keys
+  for all 686 affected trade IDs. These checks are not an official audit.
+
+## Phase 5: Incremental watch plan
+
+- **Context:** clause 4.6.11 requires active watches to use current dimension
+  keys, while cancellation locates the original placement across changed keys
+  and updates its date and BatchID. Multiple actions may occur on one day.
+- **Decision:** apply validated DSN-ordered actions transactionally, require
+  exactly zero or one open placement as appropriate, and identify open rows
+  using natural customer/symbol values across dimension versions. Record a
+  distinct operational load marker to detect repeated batches.
+- **Alternative:** cancel using current surrogate keys or collapse all events
+  for a day, losing valid reactivations.
+- **Verification:** fixtures covering same-day reactivation, dimension-key
+  changes, missing/duplicate open watches, rollback and replay, followed by
+  independent SF3 batch comparisons.
+  MySQL fixtures exercised cross-version cancellation, same-day reactivation,
+  invalid event rollback and replay refusal. Each SF3 batch applied 2,098
+  events, including 1,679 activations, in isolated warehouse
+  `tpcdi_sf3_9cdcaf455b454ce08dfdaa365073fec4`. Independent replay checked
+  all 4,196 events across 4,193 natural keys, including placements, removals,
+  batch IDs and dimension keys. These checks are not an official audit.
+
+## Phase 5: Incremental market-history plan
+
+- **Context:** clause 4.6.10 requires current security keys and one-year
+  extrema across security versions; prior fact rows are necessary to calculate
+  the new values. The previous-four-quarters interpretation remains unresolved
+  against qualification data as documented in the historical market decision.
+- **Decision:** validate source and prior batch counts, then process dates
+  chronologically inside a transaction, computing extrema from existing
+  warehouse facts plus each incoming price. Retain the historical earnings
+  interpretation and emit the specified missing-earnings alert; use a distinct
+  diagnostic for zero EPS. Reject duplicate or earlier-than-existing source
+  facts and replay using a load marker.
+- **Alternative:** calculate extrema using only the incremental file, or
+  overwrite previously loaded facts without recalculating their windows.
+- **Consequences:** per-row historical lookups may be slower at larger scales;
+  the limitation and the unqualified EPS interpretation must be measured and
+  reported. Earlier dated late arrivals are explicitly rejected.
+- **Verification:** fixtures for prior security versions, tie dates, missing
+  and zero earnings, duplicate dates and rollback; independent SF3 batch
+  comparisons against source and historical price windows.

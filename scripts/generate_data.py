@@ -53,9 +53,12 @@ def select_scale_factors(argv=None):
     return list(dict.fromkeys(args.sf or [3]))
 
 
-def validate_dataset(directory, sf):
+def validate_dataset(directory, sf, ignore_generation_marker=False):
     """Raise ValueError when a dataset fails structural preflight."""
     problems = []
+    marker = directory.parent / f".sf{sf}_generation_incomplete"
+    if marker.exists() and not ignore_generation_marker:
+        problems.append(f"generation failure marker exists: {marker}")
     report_path = directory / "digen_report.txt"
     if not report_path.is_file():
         problems.append("missing digen_report.txt")
@@ -117,11 +120,26 @@ def generate_or_reuse(sf):
         return
     print(f"SF{sf}: generating data using Docker Compose", flush=True)
     command = ["docker", "compose", "--profile", "tools", "run", "--rm", "digen", str(sf)]
-    with subprocess.Popen(command, cwd=ROOT, stdin=subprocess.PIPE) as process:
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    marker = directory.parent / f".sf{sf}_generation_incomplete"
+    with marker.open("x", encoding="utf-8") as stream:
+        stream.write("Generation did not complete successfully; retain data for inspection.\n")
+    failed_thread = False
+    with subprocess.Popen(
+        command, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+    ) as process:
+        for line in process.stdout:
+            print(line, end="", flush=True)
+            if "Exception in thread" in line:
+                failed_thread = True
         returncode = process.wait()
     if returncode:
         raise subprocess.CalledProcessError(returncode, command)
-    validate_dataset(directory, sf)
+    if failed_thread:
+        raise RuntimeError(f"SF{sf}: DIGen reported an uncaught thread exception; data retained at {directory}")
+    validate_dataset(directory, sf, ignore_generation_marker=True)
+    marker.unlink()
     print(f"SF{sf}: generated data passed structural preflight: {directory}", flush=True)
 
 
@@ -130,7 +148,7 @@ def main(argv=None):
     try:
         for sf in scale_factors:
             generate_or_reuse(sf)
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f"Data generation failed: {exc}", file=sys.stderr)
         return 1
     return 0

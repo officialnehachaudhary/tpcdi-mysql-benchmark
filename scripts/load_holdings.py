@@ -11,6 +11,16 @@ from scripts.mysql_runner import execute_sql, execute_sql_with_file
 from scripts.source_values import parse_number
 
 
+def validate_holding_fields(fields):
+    if len(fields) != 4:
+        raise ValueError(f"expected 4 fields, found {len(fields)}")
+    original, current, before, after = fields
+    if not re.fullmatch(r"[0-9]{1,11}", original) or not re.fullmatch(r"[0-9]{1,11}", current):
+        raise ValueError("invalid holding trade ID")
+    parse_number(before, 6, 0)
+    parse_number(after, 6, 0)
+
+
 def validate_holdings(path):
     path = Path(path)
     records = 0
@@ -19,13 +29,7 @@ def validate_holdings(path):
             reader = csv.reader(stream, delimiter="|", quoting=csv.QUOTE_NONE, strict=True)
             for fields in reader:
                 try:
-                    if len(fields) != 4:
-                        raise ValueError(f"expected 4 fields, found {len(fields)}")
-                    original, current, before, after = fields
-                    if not re.fullmatch(r"[0-9]{1,11}", original) or not re.fullmatch(r"[0-9]{1,11}", current):
-                        raise ValueError("invalid holding trade ID")
-                    parse_number(before, 6, 0)
-                    parse_number(after, 6, 0)
+                    validate_holding_fields(fields)
                     records += 1
                 except ValueError as exc:
                     raise ValueError(f"line {reader.line_num}: {exc}") from exc
@@ -36,15 +40,19 @@ def validate_holdings(path):
     return records
 
 
-def _holdings_sql(records):
+def _holdings_sql(records, batch_id=1):
+    if batch_id not in (1, 2, 3):
+        raise ValueError(f"unsupported batch: {batch_id}")
     return r"""
 SET SESSION sql_mode = 'STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 CREATE TEMPORARY TABLE holding_assertion (
     input_ok TINYINT NOT NULL DEFAULT 1, source_ok TINYINT NOT NULL DEFAULT 1,
-    resolution_ok TINYINT NOT NULL DEFAULT 1, target_ok TINYINT NOT NULL DEFAULT 1,
+    resolution_ok TINYINT NOT NULL DEFAULT 1, batch_ok TINYINT NOT NULL DEFAULT 1,
+    target_ok TINYINT NOT NULL DEFAULT 1,
     CONSTRAINT holding_input_warning CHECK (input_ok=1),
     CONSTRAINT holding_source_count CHECK (source_ok=1),
     CONSTRAINT holding_key_resolution CHECK (resolution_ok=1),
+    CONSTRAINT holding_batch_state CHECK (batch_ok=1),
     CONSTRAINT holding_target_count CHECK (target_ok=1)
 );
 CREATE TEMPORARY TABLE staged_holding (
@@ -59,6 +67,8 @@ SET OriginalTradeID=@original, CurrentTradeID=@current, BeforeQuantity=@before,
     AfterQuantity=TRIM(TRAILING '\r' FROM @after);
 INSERT INTO holding_assertion (input_ok) SELECT IF(@@warning_count=0,1,0);
 INSERT INTO holding_assertion (source_ok) SELECT IF(COUNT(*)=%d,1,0) FROM staged_holding;
+INSERT INTO holding_assertion (batch_ok)
+SELECT IF(COUNT(*)=0,1,0) FROM FactHoldings WHERE BatchID >= %d;
 CREATE TEMPORARY TABLE resolved_holding AS
 SELECT h.seq,h.OriginalTradeID,h.CurrentTradeID,h.AfterQuantity,
        t.SK_CustomerID,t.SK_AccountID,t.SK_SecurityID,t.SK_CompanyID,
@@ -74,11 +84,11 @@ INSERT INTO FactHoldings
 (TradeID,CurrentTradeID,SK_CustomerID,SK_AccountID,SK_SecurityID,SK_CompanyID,
  SK_DateID,SK_TimeID,CurrentPrice,CurrentHolding,BatchID)
 SELECT OriginalTradeID,CurrentTradeID,SK_CustomerID,SK_AccountID,SK_SecurityID,SK_CompanyID,
- SK_CloseDateID,SK_CloseTimeID,TradePrice,AfterQuantity,1 FROM resolved_holding;
-INSERT INTO holding_assertion (target_ok) SELECT IF(COUNT(*)=%d,1,0) FROM FactHoldings;
+ SK_CloseDateID,SK_CloseTimeID,TradePrice,AfterQuantity,%d FROM resolved_holding;
+INSERT INTO holding_assertion (target_ok) SELECT IF(COUNT(*)=%d,1,0) FROM FactHoldings WHERE BatchID=%d;
 COMMIT;
-SELECT COUNT(*) FROM FactHoldings;
-""" % (records, records, records, records)
+SELECT COUNT(*) FROM FactHoldings WHERE BatchID=%d;
+""" % (records, batch_id, records, records, batch_id, records, batch_id, batch_id)
 
 
 def load_holdings(sf, database):
