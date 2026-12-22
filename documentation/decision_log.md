@@ -5,6 +5,330 @@ files and specification sections, refine the phase plan, and add decisions
 with context, alternatives, consequences, and verification. Record changes to
 earlier decisions rather than silently replacing them.
 
+## D38: Unlimited overnight timeouts, second runtime-reduction pass, and colleague overview
+
+- **Context:** To obtain actual completion times across the overnight SF3--SF24
+  comparison (without capping slow baseline phases or `tpcdi_audit.sql`), we
+  removed default timeouts, pursued additional CPU/query optimizations in
+  `scripts/optimized_tpcdi.py`, and created a concise `BENCHMARK_OVERVIEW.md`
+  for colleagues.
+- **Decisions:**
+  1. **Unlimited default timeouts (`0` = no timeout):** Set
+     `--baseline-timeout-sec`, `--opt-timeout-sec`, and `--audit-timeout-sec`
+     defaults to `0` in `scripts/run_overnight_tpcdi.py`, and `timeout_sec=0` /
+     `query_timeout_sec=0` defaults in `run_tpcdi_audit()` and
+     `VisibilityWorker`, mapping `0` to `None` / MySQL `max_execution_time = 0`.
+  2. **Additional `scripts/optimized_tpcdi.py` optimizations (preserving exact
+     semantics):**
+     - Replaced per-row `Decimal` math in `FactMarketHistory` (`PERatio`,
+       `Yield`) and `DimTrade` (commission/fee alerts) with exact integer
+       fixed-point cents arithmetic (`_div_round_half_up`, tie-away-from-zero
+       matching `Decimal` `ROUND_HALF_UP`).
+     - Added per-key interval lookup caches (`last_sec`, `last_acct`,
+       `last_cust`, `last_eps`), monotonic cursor walk in `FactCashBalances`,
+       `time_sk` `HH:MM:SS` aliases, and buffered 25,000-row TSV writes.
+     - Reused live Batch 1 state across Batches 2 and 3 via `state_cache`
+       (`broker_sk`, `cust_cur`, `acct_cur`, `accts_by_cid`, `old_prospects`,
+       `sec_cur`, `eps_ranges`, and trailing 52-week `highs`/`lows` deques),
+       keeping SQL fallbacks when `_run_incremental_batch` is invoked standalone.
+     - **Caught and fixed regression during live SF3 verification:** An initial
+       `STRAIGHT_JOIN` across `DimCustomer` and `DimSecurity` without a join
+       predicate created a cartesian product (`|touched_cids| x |touched_symbs|`)
+       and stalled Batch 2 `FactWatches`. Replaced it with a compact
+       `TempWatchKeys` temporary table containing only distinct external
+       `(CustomerID, Symbol)` cancellation pairs, driving index lookups through
+       `idx_customer_history`, `idx_security_history`, and `idx_watch_placement`.
+     - Rewrote `UNION` to `UNION ALL` in memory when executing
+       `sql/tpcdi_validation.sql` (all 24 branches are distinct; the SQL file on
+       disk stays untouched) and split FK/index timing from validation timings.
+  3. **Colleague summary:** Added `BENCHMARK_OVERVIEW.md` at repo root.
+- **Verification (SF3, `results/overnight_20261222_225945_30def092`):**
+  - `py_compile` clean; `98/98` unit tests pass (`skipped=4`); `ref_repo/` clean.
+  - Optimized SF3 (`tpcdi_opt_sf3_10422590`, shared 6 GiB pool, 2 s visibility,
+    unlimited timeouts): **`24.45 s`** historical (`DimTrade` `2.74 s`,
+    `FactWatches` `2.76 s`, `FactMarketHistory` `6.99 s`,
+    `batched_FKs_and_indexes` `3.25 s`, `validation_b1` `3.23 s`), **`14.31 s`**
+    incremental (`7.73 s` B2 = `1.45 s` ETL + `6.28 s` validation; `6.59 s` B3 =
+    `1.14 s` ETL + `5.45 s` validation; `FactMarketHistory` inc `0.080 s` +
+    `0.038 s` vs `2.17 s` + `1.54 s`; `FactWatches` inc `0.58 s` + `0.42 s` vs
+    `1.08 s` + `0.86 s`), `0.04 s` audit load = **`38.84 s` total** (`-10.0%` vs
+    `43.16 s`; **`~18.2x`** vs `707.58 s` reference smoke run).
+  - Exact parity vs `tpcdi_opt_sf3_40769598`: **`0` mismatches** across all 12
+    warehouse tables (including rounded `PERatio`, `Yield`, 52-week extrema/SKs,
+    `DimTrade` amounts/BatchIDs) and all `DImessages` alert/diagnostic/status rows.
+  - Audit: **`258/258` OK** (0 non-OK). Visibility: `7` queries, **`0` deadlocks,
+    `0` retries** (max gap `5.38 s`).
+  - Peak RSS: `381.8 MB` Python (`-14.0%`), `1,943.2 MB` `mysqld`.
+  - Sustainability: **`57.71` CPU-s** (`-21.6%`, `79,351` rows/CPU-s),
+    `79.59` GiB·s RAM (`-7.6%`), `1,650.91 MiB` SSD written (`-9.2%`,
+    `377.99` B/row), `571.85 MiB` redo, modeled `1.0599 kJ` (`0.0412 gCO2e`,
+    `-19.7%`).
+  - MySQL restored cleanly to compiled defaults.
+
+## D37: Deadlock-safe visibility, shared 6 GiB buffer pool, 258/258 audit, and sustainability metrics
+
+- **Context:** Following review of the reference repo's future work items
+  (deadlock-free visibility queries during incremental updates; passing all
+  audit checks), SF24 RAM overspill concerns, and a request for sustainability
+  metrics across both runs, we hardened the overnight benchmark suite without
+  altering `ref_repo/TPC-DI-main` ETL logic.
+- **Decisions:**
+  1. **Deadlock-safe concurrent `VisibilityWorker` (`scripts/visibility_worker.py`):**
+     Naive `INSERT INTO DImessages SELECT ...` under MySQL's default
+     `REPEATABLE READ` holds shared next-key/gap locks across fact and dimension
+     tables, deadlocking with concurrent incremental DML. The worker instead
+     uses a dedicated connection with `READ COMMITTED` isolation and executes
+     each count/join `SELECT` inside `START TRANSACTION READ ONLY` (pure MVCC
+     snapshot, zero row/gap locks on warehouse tables), commits the read-only
+     snapshot, appends the compact rows to `DImessages` in a separate short
+     transaction, and retries MySQL errors `1213`/`1205` with exponential
+     backoff. It runs during incremental updates for **both** baseline
+     (`scripts.incremental`) and optimized (`PHASE|INCREMENTAL_START..END`).
+  2. **Shared `6 GiB` buffer pool (scientific validity):** Lowered the default
+     `innodb_buffer_pool_size` in `scripts/benchmark_env.py` from `14 GiB` to
+     `6 GiB` (matching `TPC-DS_report.tex` Group A), along with `512 MiB` temp
+     tables and `128 MiB` join buffer, applied **identically** to both baseline
+     and optimized runs. Increasing the buffer pool only for the optimized run
+     would confound software optimization with hardware/RAM allocation and is
+     avoided for the primary comparison.
+  3. **Audit alignment (`258/258` OK on optimized SF3):** Updated
+     `scripts/optimized_tpcdi.py` to match the generator `Audit` table and
+     official `tpcdi_audit.sql`:
+     - `DimCustomer` Batch 1 `Invalid customer tier` (251) and
+       `DOB out of range` (8) alerts are emitted on `NEW` actions only
+       (verified against `CustomerMgmt.xml`: `UPDCUST` changed/unchanged and
+       `INACT` accounted for the extra 95 tier and 1 DOB alert).
+     - `DimTrade.BatchID` is updated to the closing/updating batch (matching
+       `ref_repo` and `tpcdi_audit.sql` `DimTrade date check`). This is an
+       **explicitly documented deviation** from Clause 4.6.7.2 line 3735,
+       which states `BatchID` is set at initial creation.
+     - For the reference baseline, added post-timing `ensure_audit_indexes()`
+       (invoked **only after** baseline ETL timings and I/O deltas are recorded)
+       so `tpcdi_audit.sql` finishes without altering baseline ETL logic or
+       timings. Reference baseline bugs remain intentionally unfixed.
+  4. **Sustainability telemetry (`scripts/sustainability.py`):** Records both
+     directly **measured** metrics (`python_cpu_seconds`, `mysqld_cpu_seconds`,
+     `total_cpu_seconds`, `ram_gib_seconds`, InnoDB `Innodb_data_written`,
+     `Innodb_data_read`, `Innodb_os_log_written`, `Created_tmp_disk_tables`,
+     `rows_per_cpu_second`, `ssd_write_bytes_per_row`, auxiliary `ioreg`
+     battery context) and transparently **modeled** estimates (`est_energy_kj`,
+     `est_energy_wh`, `est_co2e_g`, `rows_per_est_joule`) using configurable
+     assumptions (`5.0 W` idle base matching observed MacBook `SystemLoad`,
+     `15.0 W` active CPU marginal draw, `140 gCO2e/kWh` illustrative Belgium
+     grid intensity). Outputs `sustainability_comparison.csv` and
+     `comparison_sustainability.png`.
+- **Verification (SF3, `results/overnight_20261222_223548_59cbbc65`):**
+  - `run_overnight_tpcdi.py --skip-baseline --sf 3 --visibility-interval 2`
+    completed in `43.16s` ETL (`24.96s` historical, `9.83s` + `8.31s`
+    incremental, `0.03s` audit load) under the shared `6 GiB` buffer pool
+    (`443.6 MB` Python RSS, `1,968.0 MB` `mysqld` RSS, `8,210.4 MB` free RAM).
+  - Concurrent `VisibilityWorker`: **`9` queries, `0` deadlocks, `0` retries**,
+    max gap `4.39s`.
+  - Adapted `tpcdi_audit.sql`: **`258 / 258` OK (0 non-OK)**, including all 22
+    visibility row-count and joined row-count checks.
+  - Post-timing baseline audit (`tpcdi_ref_sf3_5bb3aff2`, `ensure_audit_indexes`
+    in `0.64s`): completed in `29.89s` with **`215 / 236` OK (`21` non-OK)**,
+    exposing the reference repo's genuine SCD2/join/row-count/nameplate bugs
+    (left unfixed to preserve the baseline).
+  - Measured sustainability (SF3 optimized): `73.62` CPU-s (`62,204`
+    rows/CPU-s), `86.09` GiB·s RAM, `1,818.27 MiB` SSD written (`416.31`
+    bytes/row), `572.0 MiB` redo written; modeled `1.3201 kJ` (`0.0513 gCO2e`).
+  - Note: `information_schema.TABLES.DATA_LENGTH` reported `356.17 MB` here
+    versus `64.73 MB` earlier because InnoDB updates cached table-size
+    estimates asynchronously without `ANALYZE TABLE`.
+  - Compile checks and 98/98 unit tests pass; MySQL defaults restored cleanly.
+
+## D36: Verified SF3 optimized results, audit adaptation, and overnight readiness
+
+- **Context:** Validated the unified overnight runner
+  (`scripts/run_overnight_tpcdi.py`), the optimized pipeline
+  (`scripts/optimized_tpcdi.py`), and the MySQL-adapted automated audit
+  (`_prepare_mysql_audit_sql()` in `scripts/run_ref_benchmark.py`) end-to-end on
+  SF3 before handing off the overnight SF3/SF6/SF12/SF24 run to the user.
+- **Audit adaptation findings (`validation/tpcdi_audit.sql`):**
+  1. Even after adding `DImessages` and `Audit` indexes, raw
+     `tpcdi_audit.sql` timed out because it uses DB2 `Date-1 day` arithmetic
+     and drives 10+ full-table date-range checks from
+     `from Audit a where BatchID in (1, 2, 3)` (re-scanning fact tables once
+     per `Audit` row — 1,402× at SF3!).
+  2. `_prepare_mysql_audit_sql()` leaves `ref_repo/` untouched, rewrites
+     `Date-1 day` to `DATE_SUB(Date, INTERVAL 1 DAY)`, and materializes the
+     batch-ID driver tables (`1,2,3`, `2,3`, `1`, and distinct `DImessages`
+     batches). This cut `tpcdi_audit.sql` execution from `>5,317s` (hang) to
+     `29.56s` on the SF3 optimized database.
+- **Verified SF3 comparison (preliminary smoke baseline vs overnight-runner optimized):**
+  - Reference smoke baseline (`tpcdi_ref_sf3_5bb3aff2` + verified patched
+    `incremental.py` + `audit.py`): `666.84s` historical (`563.34s` in `fk.sql`),
+    `40.30s` incremental (`21.38s` + `18.48s`), `0.45s` audit load = **`707.58s`
+    total** (note: `incremental.py` ran separately after fixing the silent
+    `read_sql_table("prospect")` thread crash; peak RSS `1,833.5 MB` Python,
+    `6,972.0 MB` `mysqld`).
+  - Optimized via `run_overnight_tpcdi.py --skip-baseline --sf 3`
+    (`results/overnight_20261222_213326_fb64ab3a`, `tpcdi_opt_sf3_0ef13bd4`):
+    `24.77s` historical (`6.49s` batched FKs + indexes + validation, `6.84s`
+    `FactMarketHistory`, `3.45s` `DimTrade`, `2.91s` `FactWatches`, `1.27s`
+    `FINWIRE_Comp_Fin_Sec`, `0.75s` `Cust_Acct_Prospect`), `16.17s` incremental
+    (`8.11s` + `8.05s`), `0.03s` audit load = **`40.99s` total** (**~17.3×
+    faster** than the smoke baseline; `1,421` derived rps vs `330` preliminary
+    Docker run; peak RSS `455.1 MB` Python, `2,656.3 MB` `mysqld`).
+- **Audit and data-quality verification (SF3):**
+  - Row counts and aggregate checksums match the reference SF3 database exactly
+    for `DimBroker` (4,293), `DimCompany` (1,500), `Financial` (98,576),
+    `FactCashBalances` Batch 1 (330,461), `FactHoldings` Batch 1 (362,342), and
+    `FactWatches` Batch 1 (719,875).
+  - Differences vs `ref_repo` correspond to spec bugs in `ref_repo`: missing
+    company-to-security and customer-to-account SCD2 propagation, 258 dropped
+    Batch 1 `DimTrade` rows, 22,692 duplicated Batch 1 `FactMarketHistory` rows,
+    and overwritten `Prospect.BatchID` on unchanged rows.
+  - Adapted `tpcdi_audit.sql` on `tpcdi_opt_sf3_0ef13bd4` scored **`232 / 236`
+    OK**. Three earlier failures in `optimized_tpcdi.py` were caught and fixed
+    (`Prospect.SK_RecordDateID`/`SK_UpdateDateID` ordering per Clause 4.6.14,
+    and clearing `DimCustomer.AgencyID`/demographics on non-match during
+    `UPDCUST`). The remaining 4 non-OK checks are documented spec-vs-audit
+    discrepancies:
+    - `DimCustomer` Batch 1 alert counts (9 vs 8 DOB, 346 vs 251 tier): alerts
+      emitted on `UPDCUST`/`INACT` per Clauses 4.5.4.4–4.5.4.5, whereas `Audit`
+      counts `NEW` actions only.
+    - `DimTrade date check` (Batch 1 & 2): Clause 4.6.7.2 requires retaining
+      the initial `BatchID` on updates, whereas `tpcdi_audit.sql` checks
+      `SK_CloseDateID` against the creating batch's window.
+- **Overnight readiness and limits:** Full SF3–SF24 baseline sweep is NOT run
+  yet (deferred to the user's overnight execution). Expected baseline risks:
+  `fk.sql` and unindexed incremental `FactWatches` scale superlinearly (default
+  per-phase baseline timeout set to `14,400s` = 4h), and pandas `ref_repo` on
+  SF24 may create heavy RAM/swap pressure on 24 GiB unified memory — close
+  browsers and heavy GUI apps before launching. `scripts/run_overnight_tpcdi.py`
+  uses `caffeinate -dimsu`, backs up and restores MySQL vars automatically,
+  writes CSVs incrementally after each SF, and bounds `tpcdi_audit.sql` via
+  `max_execution_time`.
+
+## D35: Reference-repo SF3 smoke-test bugs, hang prevention, and optimized ETL design
+
+- **Context:** Ran an SF3 smoke test (`ref_smoke_sf3`) via `scripts/run_ref_benchmark.py`
+  to verify the reference implementation can run unattended overnight across
+  SF 3, 6, 12, and 24 without crashing or hanging.
+- **Evidence (overnight-killer bugs caught and fixed):**
+  1. `restore_mysql_settings` failed because `restart_mysql` asserted
+     `local_infile == 1` even after restoring its compiled default (`0`).
+     Fixed via `require_local_infile=False` during restore.
+  2. `ref_repo/scripts/historical.py:load_financial()` crashed with pandas
+     `InvalidIndexError` when one FINWIRE file matched multiple SCD2 company
+     versions; unlike `load_security()`, it omitted
+     `sk_id_map = sk_id_map[~sk_id_map.index.duplicated(keep="last")]` (and same
+     for `sk_name_map`). Added to the runtime patch layer (`portability.diff`).
+  3. Pandas `2.2.3` turns `parse_dates` columns into stringified epoch
+     nanoseconds when `dtype={"col": "str"}` is also set (`"1341619354000000000"`),
+     causing `OutOfBoundsDatetime` on `Trade.txt`. Fixed by stripping redundant
+     `"str"` dtype entries on `parse_dates` columns in the runtime patch layer.
+  4. `ref_repo/scripts/incremental.py` failed on
+     `pd.read_sql_table("prospect", con=engine)` (SQLAlchemy reflection is
+     case-sensitive on macOS `lower_case_table_names=2` when created as
+     `Prospect`) **inside a background thread**, exiting with code `0` and
+     falsely reporting incremental complete in `0.86s`. Fixed by replacing with
+     `pd.read_sql_query("SELECT * FROM Prospect", con=engine)`, re-raising thread
+     exceptions, and failing any subprocess phase emitting `"Exception in thread"`
+     or `"Traceback (most recent call last)"`.
+  5. `validation/tpcdi_audit.sql` hung for `5,317s` (~1h28m) because it has
+     unindexed correlated subqueries and joins against 249k+ `DImessages` rows.
+     Added `SET SESSION max_execution_time` guard (verified cutoff cleanly at
+     `60.09s`, MySQL error `3024`).
+- **Measured SF3 reference smoke bottlenecks:**
+  - Historical total: `666.84s` (of which `scripts/fk.sql` alone was `563.34s`
+    = **84.5%** because each of ~28 FKs runs a separate `ALTER TABLE` full-table
+    `COPY`; `FactMarketHistory`: `41.82s`; `DimTrade`: `12.89s`; `Financial`:
+    `8.50s`; `DimAccount`: `7.24s`; `FactWatches`: `6.48s`; `DimCustomer`:
+    `5.43s`; `DimCompany`: `5.31s`; `DimSecurity`: `4.93s`; `FactCashBalances`:
+    `3.24s`; `FactHoldings`: `1.21s`).
+  - Incremental (patched, verified on loaded SF3 DB): `40.30s` total (`21.38s`
+    Batch 2 + `18.48s` Batch 3), dominated by `FactWatches` (`12.30s` + `9.44s`
+    from per-row unindexed lookups).
+  - Audit CSV load: `0.45s`.
+- **Decision (optimization architecture in `scripts/optimized_tpcdi.py`):**
+  1. Single persistent MySQL connection + 100% `LOAD DATA LOCAL INFILE` via TSV
+     staging (zero `to_sql()`, zero `iterrows()`, zero per-row SQL/commits).
+  2. Single-pass FINWIRE reader with `bisect` temporal lookup dicts in memory.
+  3. C-speed `lxml.etree.iterparse` streaming for `CustomerMgmt.xml`.
+  4. Verified globally date-ordered `DailyMarket.txt` across SF3/6/12/24
+     (`out_of_order_dates=0`), enabling single-pass O(1)-amortized monotonic
+     `deque`s per symbol for 52-week high/low with earliest-date ties.
+  5. Batched indexes (`DImessages` indexes) and FK creation (one `ALTER TABLE`
+     per table with `FOREIGN_KEY_CHECKS=0` during DDL, avoiding repeated table
+     copies while retaining the full FK schema).
+  6. Set-based incremental batches (targeted natural-key open-watch queries and
+     temp-table `UPDATE ... JOIN` statements).
+- **Decision (unified overnight script):** Per user direction, do not run the
+  full SF3-SF24 baseline right now; package both the fixed reference baseline
+  and the optimized pipeline into one overnight orchestrator
+  (`scripts/run_overnight_tpcdi.py`) sharing the TPC-DS experimental setup.
+- **Verification:** `task-216` verified patched `incremental.py` finishes SF3
+  cleanly in `40.30s`; `task-239` verified `max_execution_time` cleanly aborts
+  hung `tpcdi_audit.sql` at `60.09s`. Next: verify `scripts/optimized_tpcdi.py`
+  on SF3 and compare row counts/audit checks against the baseline DB.
+
+## D34: Scale factors 3/6/12/24, native macOS MySQL, and TPC-DS experimental setup
+
+- **Context:** User requested ignoring prior scale-factor instructions in both
+  the roadmap and reference repo and running at SF3 (~269 MB) and doubling for
+  each subsequent size (`SF3`, `SF6`, `SF12`, `SF24`), running on native
+  Homebrew MySQL (instead of Docker, which is not running on this MacBook),
+  using a local Python virtual environment (`.venv`), and matching the
+  experimental methodology from the adjacent `TPC-DS-MySQL` project (RAM
+  allocation, `caffeinate`, app-interference checks, and clean error handling).
+- **Evidence:** Existing datasets `data/tpcdi/sf3` (269 MB) and `sf8` (792 MB)
+  scale at roughly 90-100 MB raw per SF. Native Homebrew MySQL `26.7.0` is
+  running with compiled default `innodb_buffer_pool_size = 128 MiB`,
+  `innodb_flush_log_at_trx_commit = 1`, `innodb_io_capacity = 10000/20000`,
+  and non-persisted `local_infile = ON`. Existing databases (`tpcdi`,
+  `tpcdi_stage`, `tpcds*`) must remain untouched. The reference repo
+  `ref_repo/TPC-DI-main/` also contains `validation/tpcdi_audit.sql` (1,342
+  lines), which was absent when D31/Phase 2 noted the official audit query as
+  unavailable; it uses `||` string concatenation in six places, requiring
+  `PIPES_AS_CONCAT` on the audit MySQL session.
+- **Decisions:**
+  1. Update `SCALE_FACTORS` to `(3, 6, 12, 24)` in `scripts/generate_data.py`
+     and `scripts/mysql_runner.py` (with corresponding unit-test updates); add
+     native mode support via `TPCDI_GENERATOR_MODE=native` and
+     `TPCDI_MYSQL_MODE=native` while keeping Docker defaults intact. Retain
+     existing `data/tpcdi/sf3` and untouched `sf8`.
+  2. Generate `sf6`, `sf12`, and `sf24` natively with Azul Zulu Java 8
+     (`-Xmx4g` for SF6/12, `-Xmx8g` for SF24), checking logs for uncaught Java
+     thread exceptions and validating structurally with `validate_dataset`.
+  3. Create `.venv` (Python 3.12) and install `requirements-ref.txt`
+     (`matplotlib==3.10.8`, `pandas 2.2.3`, `numpy 1.26.4`, `lxml 6.2.1`,
+     `sqlalchemy 2.0.59`, `mysql-connector-python 26.10.0`, `tqdm 4.70.2`,
+     `psutil 7.2.2`).
+  4. Mirror `TPC-DS-MySQL/scripts/run_overnight_benchmark.py` MySQL tuning via
+     `SET PERSIST` in `scripts/benchmark_env.py` (14 GiB InnoDB buffer pool,
+     1 GiB temp tables, 256 MiB join buffer, 64 MiB sort buffer, 8/16 MiB read
+     buffers, `innodb_io_capacity = 4000/8000`, `innodb_flush_log_at_trx_commit = 2`,
+     plus `local_infile = 1`), saving original variable values/sources and
+     restoring them in `finally`. Note that MySQL `26.7.0` defaults I/O
+     capacity higher (`10000/20000`) than the TPC-DS script (`4000/8000`).
+  5. Restart Homebrew MySQL (`brew services restart mysql`) before each scale
+     factor to flush InnoDB buffer pool, dirty pages, redo/undo state, and
+     adaptive hash state so every SF starts identically cold. Document that
+     macOS OS page cache is not purged (requires `sudo purge`).
+  6. Wrap benchmark execution in `caffeinate -dimsu -w <pid>`. Detect, log, and
+     warn about heavy running GUI apps rather than silently killing user apps
+     (explicit `--quit-apps` allowlist protects critical apps such as Finder,
+     Terminal, and Antigravity).
+  7. Leave `ref_repo/TPC-DI-main/` unmodified; `scripts/run_ref_benchmark.py`
+     copies it into `<run_dir>/ref_patched/`, applies minimal portability patches
+     (env DB config, POSIX paths, CRLF `HoldingHistory.txt` line terminator,
+     and lightweight step timers), saves `portability.diff`, and runs
+     `historical`, `incremental`, `audit`, and `validation/tpcdi_audit.sql`.
+     Visibility queries remain disabled in the reference baseline as shipped.
+- **Alternatives:** Running on Docker MySQL 8.4 (daemon stopped, `docker` off
+  PATH); editing `ref_repo/` in place (destroys clean baseline provenance);
+  auto-killing all user apps (risks data loss and kills this session).
+- **Consequences:** All benchmark runs target unique fresh databases
+  (`tpcdi_ref_sf*`, `tpcdi_opt_sf*`). Dataset generation succeeded cleanly:
+  SF3 (269 MB, 4.58M rows), SF6 (574 MB, 9.52M rows), SF12 (1.2 GB, 19.40M
+  rows), SF24 (2.3 GB, 39.17M rows), zero Java thread exceptions.
+- **Verification:** All four datasets passed `validate_dataset`. Next: run unit
+  tests and execute an SF3 reference baseline smoke run before the full
+  SF3/6/12/24 sweep.
+
 ## D31: Incremental market reconciliation and benchmark boundary
 
 - **Evidence:** SF3 incremental batches 2 and 3 loaded 1,788 rows each in

@@ -14,8 +14,8 @@ SPEC.loader.exec_module(generate_data)
 class ScaleFactorTests(unittest.TestCase):
     def test_default_and_explicit_selection(self):
         self.assertEqual(generate_data.select_scale_factors([]), [3])
-        self.assertEqual(generate_data.select_scale_factors(["--sf", "5", "3", "5"]), [5, 3])
-        self.assertEqual(generate_data.select_scale_factors(["--all"]), [3, 4, 5, 6, 10])
+        self.assertEqual(generate_data.select_scale_factors(["--sf", "12", "3", "12"]), [12, 3])
+        self.assertEqual(generate_data.select_scale_factors(["--all"]), [3, 6, 12, 24])
 
     def test_invalid_or_conflicting_selection_fails(self):
         for arguments in (["--sf", "2"], ["--sf"], ["--sf", "3", "--all"]):
@@ -24,8 +24,8 @@ class ScaleFactorTests(unittest.TestCase):
 
     def test_generation_continues_to_next_scale_after_failure(self):
         with patch.object(generate_data, "generate_or_reuse", side_effect=[ValueError("broken"), None]) as generate:
-            self.assertEqual(generate_data.main(["--sf", "4", "6"]), 1)
-        self.assertEqual([call.args for call in generate.call_args_list], [(4,), (6,)])
+            self.assertEqual(generate_data.main(["--sf", "12", "6"]), 1)
+        self.assertEqual([call.args for call in generate.call_args_list], [(12,), (6,)])
 
 
 class DatasetValidationTests(unittest.TestCase):

@@ -57,7 +57,7 @@ class BenchmarkMetricsTests(unittest.TestCase):
         self.assertTrue(matplotlib.__version__)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for sf in (3, 5):
+            for sf in (3, 12):
                 data = root / "data" / "tpcdi" / f"sf{sf}"
                 data.mkdir(parents=True)
                 (data / "digen_report.txt").write_text(
@@ -66,7 +66,7 @@ class BenchmarkMetricsTests(unittest.TestCase):
                 )
 
             def load(sf, progress):
-                if sf == 5:
+                if sf == 12:
                     raise ValueError("fixture failure")
                 progress(database="fixture", pcr=PCR, visibility_max_gap_seconds=20)
 
@@ -77,10 +77,10 @@ class BenchmarkMetricsTests(unittest.TestCase):
                  patch.object(run_benchmark, "version", return_value="fixture"), \
                  patch.object(run_benchmark, "execute_sql", return_value="fixture"), \
                  patch.object(run_benchmark, "load_scale", side_effect=load) as loader:
-                directory, records = run_benchmark.run([3, 5])
+                directory, records = run_benchmark.run([3, 12])
             self.assertEqual(loader.call_count, 2)
             self.assertEqual([record["status"] for record in records], ["completed", "failed"])
-            self.assertEqual(json.loads((directory / "sf5.json").read_text())["error"], "fixture failure")
+            self.assertEqual(json.loads((directory / "sf12.json").read_text())["error"], "fixture failure")
             self.assertEqual((directory / "derived_rps.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
             self.assertEqual((directory / "phase_elapsed.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
             with (directory / "summary.csv").open(newline="", encoding="utf-8") as stream:
@@ -168,9 +168,9 @@ class PipelineTests(unittest.TestCase):
     def test_main_generates_each_scale_then_calls_shared_benchmark_once(self):
         with patch.object(run_main, "generate_or_reuse") as generate, \
              patch.object(run_main, "run", return_value=(None, [{"status": "completed"}])) as run:
-            self.assertEqual(run_main.main(["--sf", "3", "5"]), 0)
-        self.assertEqual([call.args for call in generate.call_args_list], [(3,), (5,)])
-        run.assert_called_once_with([3, 5])
+            self.assertEqual(run_main.main(["--sf", "3", "12"]), 0)
+        self.assertEqual([call.args for call in generate.call_args_list], [(3,), (12,)])
+        run.assert_called_once_with([3, 12])
 
     def test_visibility_failure_is_surfaced(self):
         worker = load_data.VisibilityWorker("db", interval=0.01)
@@ -220,7 +220,7 @@ class CleanupTests(unittest.TestCase):
             directory.mkdir(parents=True)
             (directory / "manifest.json").write_text(
                 json.dumps({"kind": "tpcdi-academic-results-v1"}), encoding="utf-8")
-            for sf in (3, 5):
+            for sf in (3, 12):
                 (directory / f"sf{sf}.json").write_text(
                     json.dumps({"sf": sf, "status": "failed"}), encoding="utf-8")
             unrelated = root / "notes.txt"
@@ -230,7 +230,7 @@ class CleanupTests(unittest.TestCase):
                 self.assertTrue((directory / "sf3.json").exists())
                 self.assertEqual(clear_results.main(["--yes"]), 0)
             self.assertFalse((directory / "sf3.json").exists())
-            self.assertTrue((directory / "sf5.json").exists())
+            self.assertTrue((directory / "sf12.json").exists())
             self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep")
 
     def test_unknown_file_prevents_cleanup(self):

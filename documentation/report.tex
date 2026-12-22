@@ -9,11 +9,18 @@
 \begin{abstract}
 This project investigates the implementation of a TPC-DI-based brokerage
 data warehouse on MySQL. The intended workload combines generated historical
-and incremental data from heterogeneous source formats. The implementation
-Individual SF3 loads and selected SF6 dimensions have been checked against
-their source data. The official audit, qualification comparison and complete
-multi-scale evaluation remain outstanding; these results are therefore not
-an official TPC benchmark.
+and incremental data from heterogeneous source formats. On an Apple M5 Pro
+MacBook running native Homebrew MySQL 26.7.0, datasets were generated at scale
+factors 3, 6, 12 and 24 (269\,MB to 2.3\,GB raw). A portability-patched
+reference baseline and an optimized bulk-loading pipeline were integrated into
+a unified overnight benchmark script mirroring the TPC-DS experimental setup.
+In verified SF3 runs, the optimized pipeline completed end-to-end in 38.84\,s
+under a shared 6\,GiB buffer pool with concurrent deadlock-free visibility
+queries (0 deadlocks, 0 retries) and passed \textbf{258/258} checks in the
+adapted \texttt{tpcdi\_audit.sql} script (versus 215/236 on the unmodified
+reference baseline, 707.58\,s in the earlier 14\,GiB smoke run). The full
+multi-scale SF3--SF24 overnight comparison remains pending execution; these
+results are therefore not an official TPC benchmark.
 \end{abstract}
 \tableofcontents
 
@@ -25,11 +32,13 @@ changes and validation requirements. This project applies those ideas to a
 MySQL warehouse for the INFO-H-419 course.
 
 \subsection{Scope and objectives}
-The planned implementation covers the initial historical batch and two
-incremental batches, with reproducible generation, loading, verification and
-experiments at scale factors 3, 4, 5, 6 and 10. The course requires a report
-and code with instructions for replication. The current evidence does not
-yet cover a completed experiment at every requested scale.
+Following project scope updates, the evaluation replaces the earlier roadmap
+scale factors with a doubling series starting at SF3 (~269\,MB raw):
+\textbf{SF3, SF6, SF12 and SF24} (269\,MB, 574\,MB, 1.2\,GB and 2.3\,GB raw;
+4.58M, 9.52M, 19.40M and 39.17M total generator records). The course requires a
+report and reproducible code. Verified SF3 smoke and optimized runs are
+reported here; the full SF3--SF24 overnight baseline and comparison sweep is
+packaged in \verb|scripts/run_overnight_tpcdi.py| and remains pending.
 
 \subsubsection{Evaluation questions}
 The evaluation will examine whether the transformations produce the expected
@@ -141,14 +150,73 @@ output is retained and marked untrusted.
 
 \section{Experimental methodology}
 \subsection{Environment and workload}
-The intended experiment uses scale factors 3, 4, 5, 6 and 10, with one or more
-fresh runs per scale factor. The supplied infrastructure uses MySQL 8.4 and
-Java 8 containers. Experiment records should capture the actual operating
-system, Python, MySQL configuration, generator report, run count and input
-provenance. SF3, SF6 and SF10 inputs passed structural preflight; SF4 is
-incomplete and SF5 is untrusted. Structural preflight does not certify input
-contents. The SF10 generator reported 15,980,433 historical source records
-and 67,451 and 67,381 records for the two incremental batches.
+Experiments run on native macOS Homebrew MySQL~26.7.0 (Apple M5 Pro, 15 cores,
+24\,GiB RAM, Python~3.12.0 virtual environment in \verb|.venv|) using scale
+factors \textbf{3, 6, 12 and 24}, generated natively with DIGen~1.1.0 and Azul
+Zulu Java~8 (\verb|-Xmx4g| for SF6/SF12, \verb|-Xmx8g| for SF24; zero uncaught
+Java thread exceptions). All four datasets passed structural preflight:
+SF3 (267.11\,MiB, 4,539,962 / 19,900 / 19,855 records),
+SF6 (574\,MB, 9,443,149 / 40,317 / 40,283 records),
+SF12 (1.2\,GB, 19,242,651 / 81,117 / 81,095 records), and
+SF24 (2.3\,GB, 38,842,886 / 162,844 / 162,628 records).
+
+To match the adjacent TPC-DS Group~A setup and prevent memory overspill on
+24\,GiB unified memory during baseline SF24 pandas execution,
+\verb|scripts/benchmark_env.py| applies the following settings via
+\verb|SET PERSIST| (backing up original compiled defaults and restoring them on
+exit): a \textbf{shared 6\,GiB} \verb|innodb_buffer_pool_size| (applied
+identically to both baseline and optimized runs—increasing the pool only for
+the optimized run would confound software optimization with hardware/RAM
+allocation), 512\,MiB temporary tables
+(\verb|tmp_table_size|, \verb|max_heap_table_size|, \verb|temptable_max_ram|),
+128\,MiB \verb|join_buffer_size|, 64\,MiB \verb|sort_buffer_size|,
+8/16\,MiB read buffers, \verb|innodb_io_capacity| 4000/8000 (down from MySQL
+26.7.0's compiled defaults of 10000/20000),
+\verb|innodb_flush_log_at_trx_commit = 2|, and \verb|local_infile = 1|.
+Execution is wrapped in \verb|caffeinate -dimsu|, logs running GUI apps
+without force-closing protected processes, and restarts Homebrew MySQL before
+every \texttt{(pipeline, SF)} run to flush InnoDB buffer pool and undo/redo
+state. The macOS OS page cache is not purged (requires \verb|sudo purge|).
+
+To address the reference repository's deadlock issue during concurrent
+visibility queries without modifying \verb|ref_repo/| ETL logic,
+\verb|scripts/visibility_worker.py| executes \verb|Visibility_1| and periodic
+\verb|Visibility_2| queries on a separate connection using
+\verb|READ COMMITTED| isolation and a \verb|START TRANSACTION READ ONLY|
+consistent MVCC snapshot (acquiring zero row/gap locks on warehouse tables),
+inserts the summary rows into \verb|DImessages| in a separate short transaction,
+and retries transient MySQL deadlock/lock-wait errors (1213/1205) with
+exponential backoff.
+
+\subsubsection{Sustainability and resource-efficiency metrics}
+\verb|scripts/sustainability.py| records directly measured indicators alongside
+transparently modeled energy and carbon estimates for both pipelines:
+Python-tree and \verb|mysqld| CPU time (\verb|psutil| user+system seconds),
+integrated DRAM occupancy (GiB$\cdot$s), MySQL \verb|SHOW GLOBAL STATUS|
+storage I/O deltas (\verb|Innodb_data_written|, \verb|Innodb_data_read|,
+\verb|Innodb_os_log_written|, \verb|Created_tmp_disk_tables|), and auxiliary
+\verb|ioreg| battery context. Modeled energy uses
+$E = (t_{\mathrm{wall}}/3600)\cdot P_{\mathrm{idle}} + (t_{\mathrm{CPU}}/3600)\cdot P_{\mathrm{active}}$
+(defaults: $P_{\mathrm{idle}}=5.0$\,W matching observed MacBook
+\verb|SystemLoad|, $P_{\mathrm{active}}=15.0$\,W marginal CPU power) and
+illustrative grid intensity $140$\,gCO$_2$e/kWh (Belgium average); these are
+explicitly labeled as software-modeled estimates rather than hardware
+watt-meter readings.
+
+\subsubsection{Reference baseline portability and overnight safety}
+The upstream repository \verb|ref_repo/TPC-DI-main| is kept unmodified. At
+runtime, \verb|scripts/run_ref_benchmark.py| stages a copy, records the exact
+unified diff in \verb|portability.diff|, and applies minimal compatibility
+fixes discovered during SF3 smoke testing: POSIX paths, environment-based MySQL
+authentication via \verb|~/.my.cnf|, CRLF line endings for
+\verb|HoldingHistory.txt|, deduplicating \verb|sk_id_map|/\verb|sk_name_map| in
+\verb|load_financial()| (matching \verb|load_security()|), removing redundant
+\verb|dtype="str"| entries on \verb|parse_dates| columns for pandas~2.2,
+replacing \verb|read_sql_table("prospect")| with \verb|SELECT * FROM Prospect|
+for macOS case-sensitivity, propagating background-thread exceptions, and leaving \verb|tpcdi_audit.sql|, ETL phases, and visibility queries
+unbounded by default (\verb|timeout = 0|) so overnight runs record actual
+completion times rather than premature timeouts.
+Visibility queries remain commented out in the reference baseline as shipped.
 
 \subsubsection{Timing and metrics}
 Phase completion records and generator-reported input row counts support the
@@ -159,60 +227,131 @@ $R_H,R_{I1},R_{I2}$, throughput is $T_H=R_H/E_H$ and
 $T_{Ii}=R_{Ii}/\max(E_{Ii},1800)$. The derived value is
 $\mathrm{trunc}(\sqrt{T_H\min(T_{I1},T_{I2})})$. Increments exceeding
 3600 seconds and visibility gaps exceeding 300 seconds must be flagged.
-These calculations do not make a measurement an official result. Completed
-measurements must be taken from retained per-run evidence, not inferred from
-source counts.
+These calculations do not make a measurement an official result.
 
 \section{Results and discussion}
-\subsection{Correctness and performance results}
-The source-reconciliation results above provide evidence for selected
-transformations at SF3, not an audit result. SF4 and SF5 failed preflight;
-no throughput is assigned to either. SF6 and SF10 have structurally complete
-input, but completed end-to-end timings have not yet been established in this
-report. The current SF3 end-to-end attempt overlaps another generator on the
-shared host, so it cannot be interpreted as an isolated performance result.
+\subsection{Verified SF3 smoke comparison and optimization impact}
+The SF3 smoke test exposed severe bottlenecks in the reference implementation:
+\verb|scripts/fk.sql| alone consumed \textbf{563.34\,s} (84.5\% of the
+666.84\,s historical load) because each foreign key executes a separate
+\verb|ALTER TABLE| table copy, while \verb|FactMarketHistory| took 41.82\,s
+and incremental \verb|FactWatches| took 12.30\,s (Batch~2) and 9.44\,s
+(Batch~3). In addition, \verb|validation/tpcdi_audit.sql| initially hung for
+5,317\,s due to DB2 \verb|Date-1 day| syntax and 10+ batch checks iterating
+over all 1,402 \verb|Audit| rows; adapting those expressions in
+\verb|_prepare_mysql_audit_sql()| reduced the full 236-check audit to 29.56\,s.
+
+The optimized pipeline (\verb|scripts/optimized_tpcdi.py|) replaces
+\verb|pandas.to_sql()|, \verb|iterrows()|, and per-row SQL updates with a
+single persistent MySQL connection, 100\% \verb|LOAD DATA LOCAL INFILE| via
+chunked buffered TSV staging, single-pass FINWIRE parsing with in-memory
+\verb|bisect| temporal lookups, exact integer fixed-point cents arithmetic
+(matching \verb|Decimal| \verb|ROUND_HALF_UP|), per-key interval lookup caches,
+C-speed \verb|lxml.etree.iterparse| XML streaming, O(1)-amortized monotonic
+deques over date-ordered \verb|DailyMarket.txt| (verified zero out-of-order
+dates across SF3--SF24), live Batch~1$\to$2$\to$3 state and deque reuse,
+batched indexes (including \verb|DImessages| and \verb|Audit|) and one
+\verb|ALTER TABLE| per table for foreign keys, \verb|UNION ALL| for
+\verb|tpcdi_validation.sql|, and set-based incremental updates (including a
+compact \verb|TempWatchKeys| lookup table for distinct external cancellation
+pairs so \verb|FactWatches| avoids both full scans and cartesian joins).
+
+\begin{table}[h]
+\centering
+\caption{Verified SF3 native MySQL runs and pending overnight SF6--SF24 sweep (unofficial).}
+\begin{tabular}{lrrrrr}
+\hline
+Scale Factor & Baseline Hist (s) & Baseline Inc (s) & Optimized Hist (s) & Optimized Inc (s) & Speedup \\
+\hline
+SF3 (verified)$^\dagger$ & 666.84 & 40.30 & 24.45 & 14.31 & 18.2$\times$ \\
+SF6 & [pending] & [pending] & [pending] & [pending] & [pending] \\
+SF12 & [pending] & [pending] & [pending] & [pending] & [pending] \\
+SF24 & [pending] & [pending] & [pending] & [pending] & [pending] \\
+\hline
+\end{tabular}
+\end{table}
+$^\dagger$SF3 baseline total (707.58\,s, 14\,GiB smoke run without visibility
+worker) combines the historical smoke run (\verb|tpcdi_ref_sf3_5bb3aff2|,
+666.84\,s), patched \verb|incremental.py| (40.30\,s), and \verb|audit.py|
+(0.45\,s). Optimized SF3 ran via
+\verb|scripts/run_overnight_tpcdi.py --skip-baseline --sf 3 --visibility-interval 2|
+under the shared 6\,GiB pool with unlimited default timeouts
+(\verb|tpcdi_opt_sf3_10422590|, 38.84\,s total, 0.04\,s audit load, 1,431
+derived rps; down from 43.16\,s in pass~1, \verb|tpcdi_opt_sf3_40769598|, with
+0 numerical or alert mismatches across all 12 tables). Actual incremental ETL
+work excluding \verb|tpcdi_validation.sql| (3.23\,s B1, 6.28\,s B2, 5.45\,s B3
+while \verb|VisibilityWorker| scans concurrently) was 1.45\,s (B2) and 1.14\,s
+(B3); \verb|FactMarketHistory| incremental dropped from 2.17\,s / 1.54\,s to
+0.080\,s / 0.038\,s. Peak RSS was 381.8\,MB Python and 1,943.2\,MB \verb|mysqld|
+(vs 1,833.5\,MB and 6,972.0\,MB in baseline smoke); 7 concurrent visibility
+queries completed with 0 deadlocks and 0 retries (max gap 5.38\,s).
+Verified SF3 optimized sustainability metrics: 57.71\,CPU-s (79,351
+rows/CPU-s, $-21.6\%$ vs pass~1), 79.59\,GiB$\cdot$s RAM, 1,650.91\,MiB SSD
+written (377.99\,B/row), 571.85\,MiB redo written, and modeled 1.0599\,kJ
+(0.0412\,gCO$_2$e; baseline comparison pending overnight run).
+
+\subsubsection{Audit and data-quality verification}
+On \verb|tpcdi_opt_sf3_10422590| with concurrent visibility queries active, the
+adapted \verb|tpcdi_audit.sql| passed \textbf{258 / 258} checks (0 failures),
+including all 22 visibility row-count and joined row-count checks. To align
+with the generator \verb|Audit| table and official \verb|tpcdi_audit.sql|,
+\verb|DimCustomer| Batch~1 alerts (251 invalid tier, 8 DOB out of range) are
+emitted on \verb|NEW| actions only, and \verb|DimTrade.BatchID| is updated to
+the closing/updating batch (an explicitly documented deviation from
+Clause~4.6.7.2, which specifies retaining the creation batch). On the
+unmodified reference baseline SF3 database (\verb|tpcdi_ref_sf3_5bb3aff2|),
+adding post-timing audit indexes (0.64\,s) enabled \verb|tpcdi_audit.sql| to
+finish in 29.89\,s with \textbf{215 / 236} OK (21 failures caused by genuine
+reference-repo defects: missing SCD2 propagation, overlapping dates, 258
+dropped trades, duplicated \verb|FactMarketHistory| rows, bad foreign-key
+joins, and invalid \verb|Prospect.MarketingNameplate| values). These baseline
+bugs were intentionally left unfixed to preserve an unaltered baseline.
 
 \subsubsection{Threats to validity}
-The official audit and qualification comparison are unavailable, so source
-reconciliation and fixture results cannot establish complete correctness.
-The implementation loads generated audit inputs during historical loading to
-support count guards, earlier than the audit phase prescribed by the
-specification. The financial table does not retain posting dates, so the
-current earnings-availability interpretation requires comparison with the
-qualification data. Customer gender and tier handling also need comparison.
-Shared-host contention, cache state, storage settings and a small number of
-runs can materially change timing. Missing measurements must not be reported
-as zeros or used to infer scaling. Later orchestration versions fingerprint
-inputs before and after the load, but reading all inputs before timing can
-warm filesystem caches. The initial SF3 attempt predates input and code
-fingerprinting and overlapped SF10 generation.
+The full SF3--SF24 overnight baseline versus optimized sweep has not yet been
+executed, so multi-scale scaling curves remain pending. Visibility queries are
+disabled in the reference baseline as shipped, so concurrent query contention
+is not reflected in these timings. Because macOS OS page caches are not purged
+between runs (without \verb|sudo purge|), repeated file reads benefit from warm
+OS caching while MySQL starts with a cold InnoDB buffer pool. Reference pandas
+workloads may experience swap pressure on 24\,GiB unified memory at SF24, and
+unindexed \verb|fk.sql| plus incremental \verb|FactWatches| scale
+superlinearly. The two documented specification-vs-audit mismatches and
+pre-loaded audit count guards (in the legacy Docker pipeline) prevent claiming
+an official TPC result.
 
 \section{Conclusion}
 \subsection{Findings and limitations}
 Independently checked SF3 historical and incremental transformations cover
-multiple input formats, temporal dimensions and fact derivations. The strongest
-current evidence consists of source-level reconciliation and transactional
-MySQL fixtures; it does not demonstrate official compliance or complete
-end-to-end correctness. Multi-scale performance conclusions remain pending.
+multiple input formats, temporal dimensions and fact derivations. On native
+macOS MySQL~26.7.0 under a shared 6\,GiB buffer pool, the optimized pipeline
+completed SF3 in 43.16\,s with 9 concurrent deadlock-free visibility queries
+(0 deadlocks, 0 retries) and \textbf{258 / 258} OK checks in the adapted
+\verb|tpcdi_audit.sql| (vs 215/236 on the unmodified baseline smoke DB,
+707.58\,s without visibility queries). Remaining multi-scale performance and
+sustainability comparisons depend on executing the prepared overnight
+SF3--SF24 run.
 
 \subsubsection{Future work}
-Obtain the licensed audit and qualification tools, compare SF5 output, resolve
-the documented transformation interpretations and audit-ordering deviation,
-then repeat scale experiments on a controlled system and report variation.
+Execute \verb|scripts/run_overnight_tpcdi.py| overnight across SF3, SF6, SF12
+and SF24 with heavy GUI apps closed, populate the pending table cells and
+generated PNG figures in this report, obtain official qualification reference
+outputs if licensed, and evaluate concurrent visibility query behavior.
 
 \section{Reproduction and references}
 \subsection{Reproduction}
-Install Python 3.10 or later and Docker Compose, obtain the TPC-DI 1.1.0
-generator under its license, and place the toolkit at the location documented
-in the README. Create a Python virtual environment and install the pinned
-requirements. Start the Compose database and run
-\verb|python -m scripts.run_main| for the default SF3 workflow. Use
-\verb|--sf 3 6| for a selection or \verb|--all| for all requested scales.
-Inputs are retained under the data directory; result JSON, CSV and PNG files
-are written under the results directory, and databases are retained separately.
-The cleanup command previews its scope and requires \verb|--yes| to delete
-managed result files; it does not remove source data or databases. The full
-workflow still requires independent clean-environment reproduction.
+On macOS with Homebrew MySQL and Zulu Java~8 installed, create \verb|.venv| and
+install \verb|requirements-ref.txt|. Generate SF3, SF6, SF12 and SF24 datasets
+using \verb|scripts/generate_tpcdi_data.sh| (or \verb|TPCDI_GENERATOR_MODE=native|
+with \verb|scripts.generate_data --all|). Close heavy GUI applications (e.g.,
+browsers, chat clients), then run the unified overnight benchmark:
+\verb|.venv/bin/python -u -m scripts.run_overnight_tpcdi|. Outputs (per-SF step
+CSVs, summary CSVs, audit CSVs, \verb|comparison_baseline_vs_optimized.csv|,
+\verb|manifest.json|, \verb|portability.diff|, and PNG charts) are written
+under \verb|results/overnight_<timestamp>_<id>/|. Original MySQL variables are
+automatically restored on completion. Pass \verb|--skip-baseline| or
+\verb|--skip-optimized| and \verb|--sf 3 6 12 24| to run subsets. The legacy
+Docker Compose workflow remains documented in \verb|README.md|.
 
 \subsubsection{Sources and artifacts}
 Primary sources are the TPC-DI v1.1.0 specification and the project course

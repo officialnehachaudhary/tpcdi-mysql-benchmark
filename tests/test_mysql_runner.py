@@ -24,8 +24,8 @@ class MysqlRunnerTests(unittest.TestCase):
 
     def test_failure_reports_the_database_without_cleanup(self):
         with patch.object(mysql_runner, "execute_sql", side_effect=[None, RuntimeError("DDL failed")]) as execute:
-            with self.assertRaisesRegex(RuntimeError, r"initialization failed for tpcdi_sf5_[0-9a-f]{32}: DDL failed"):
-                mysql_runner.initialize_run_database(5)
+            with self.assertRaisesRegex(RuntimeError, r"initialization failed for tpcdi_sf12_[0-9a-f]{32}: DDL failed"):
+                mysql_runner.initialize_run_database(12)
         self.assertEqual(execute.call_count, 2)
 
     def test_invalid_database_name_is_rejected_before_execution(self):
