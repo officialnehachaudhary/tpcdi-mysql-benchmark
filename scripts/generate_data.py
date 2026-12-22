@@ -1,0 +1,140 @@
+"""Generate or structurally validate TPC-DI data for selected scale factors."""
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parent.parent
+SCALE_FACTORS = (3, 4, 5, 6, 10)
+HISTORICAL = (
+    "CashTransaction.txt",
+    "CustomerMgmt.xml",
+    "DailyMarket.txt",
+    "Date.txt",
+    "HR.csv",
+    "HoldingHistory.txt",
+    "Industry.txt",
+    "Prospect.csv",
+    "StatusType.txt",
+    "TaxRate.txt",
+    "Time.txt",
+    "Trade.txt",
+    "TradeHistory.txt",
+    "TradeType.txt",
+    "WatchHistory.txt",
+)
+INCREMENTAL = (
+    "Account.txt",
+    "CashTransaction.txt",
+    "Customer.txt",
+    "DailyMarket.txt",
+    "HoldingHistory.txt",
+    "Prospect.csv",
+    "Trade.txt",
+    "WatchHistory.txt",
+)
+FINWIRE_PATTERN = re.compile(r"FINWIRE[0-9]{4}Q[1-4]")
+
+
+def select_scale_factors(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--sf", type=int, nargs="+", choices=SCALE_FACTORS,
+        help="one or more supported scale factors (default: 3)",
+    )
+    group.add_argument("--all", action="store_true", help="select all supported scale factors")
+    args = parser.parse_args(argv)
+    if args.all:
+        return list(SCALE_FACTORS)
+    return list(dict.fromkeys(args.sf or [3]))
+
+
+def validate_dataset(directory, sf):
+    """Raise ValueError when a dataset fails structural preflight."""
+    problems = []
+    report_path = directory / "digen_report.txt"
+    if not report_path.is_file():
+        problems.append("missing digen_report.txt")
+    else:
+        try:
+            report = report_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise ValueError(f"cannot read {report_path}: {exc}") from exc
+        scale = re.search(r"^Scale Factor:\s*([0-9]+)\s*$", report, re.MULTILINE)
+        version = re.search(r"^DIGen Version:\s*(\S+)\s*$", report, re.MULTILINE)
+        if not scale or int(scale.group(1)) != sf:
+            problems.append(f"report does not identify scale factor {sf}")
+        if not version or version.group(1) != "1.1.0":
+            problems.append("report does not identify DIGen version 1.1.0")
+        for batch in range(1, 4):
+            if not re.search(
+                rf"^.*TotalRecords for Batch{batch}:\s*[0-9]+\s*$",
+                report, re.MULTILINE,
+            ):
+                problems.append(f"report lacks Batch{batch} row count")
+
+    def require(path):
+        if not path.is_file():
+            problems.append(f"missing {path.relative_to(directory)}")
+
+    for name in ("Generator_audit.csv", "Batch1_audit.csv", "Batch2_audit.csv", "Batch3_audit.csv"):
+        require(directory / name)
+    for batch in range(1, 4):
+        batch_dir = directory / f"Batch{batch}"
+        require(batch_dir / "BatchDate.txt")
+        for name in HISTORICAL if batch == 1 else INCREMENTAL:
+            source = batch_dir / name
+            require(source)
+            require(source.with_name(source.stem + "_audit.csv"))
+
+    historical_dir = directory / "Batch1"
+    finwire = sorted(
+        path for path in historical_dir.glob("FINWIRE*")
+        if path.is_file() and FINWIRE_PATTERN.fullmatch(path.name)
+    )
+    if not finwire:
+        problems.append("no Batch1 FINWIRE files")
+    for source in finwire:
+        require(source.with_name(source.name + "_audit.csv"))
+    for audit in historical_dir.glob("FINWIRE*_audit.csv"):
+        source_name = audit.name.removesuffix("_audit.csv")
+        if not FINWIRE_PATTERN.fullmatch(source_name) or not (historical_dir / source_name).is_file():
+            problems.append(f"orphaned FINWIRE audit file: {audit.name}")
+
+    if problems:
+        raise ValueError(f"SF{sf} dataset at {directory} failed preflight:\n  " + "\n  ".join(problems))
+
+
+def generate_or_reuse(sf):
+    directory = ROOT / "data" / "tpcdi" / f"sf{sf}"
+    if directory.exists():
+        validate_dataset(directory, sf)
+        print(f"SF{sf}: existing data passed structural preflight: {directory}", flush=True)
+        return
+    print(f"SF{sf}: generating data using Docker Compose", flush=True)
+    command = ["docker", "compose", "--profile", "tools", "run", "--rm", "digen", str(sf)]
+    with subprocess.Popen(command, cwd=ROOT, stdin=subprocess.PIPE) as process:
+        returncode = process.wait()
+    if returncode:
+        raise subprocess.CalledProcessError(returncode, command)
+    validate_dataset(directory, sf)
+    print(f"SF{sf}: generated data passed structural preflight: {directory}", flush=True)
+
+
+def main(argv=None):
+    scale_factors = select_scale_factors(argv)
+    try:
+        for sf in scale_factors:
+            generate_or_reuse(sf)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        print(f"Data generation failed: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

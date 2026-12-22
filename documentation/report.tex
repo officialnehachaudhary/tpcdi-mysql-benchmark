@@ -1,0 +1,168 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{hyperref}
+\title{TPC-DI-Based Data Integration on MySQL}
+\author{[Team members]}
+\date{[Submission date]}
+\begin{document}
+\maketitle
+\begin{abstract}
+This project investigates the implementation of a TPC-DI-based brokerage
+data warehouse on MySQL. The intended workload combines generated historical
+and incremental data from heterogeneous source formats. The implementation
+and evaluation are in progress. [Replace this sentence with verified results
+and principal limitations after the experiments.]
+\end{abstract}
+\tableofcontents
+
+\section{Introduction}
+Data integration combines information from operational and external sources
+into a consistent form suitable for analysis. TPC-DI provides a representative
+brokerage scenario with heterogeneous inputs, historical loading, incremental
+changes and validation requirements. This project applies those ideas to a
+MySQL warehouse for the INFO-H-419 course.
+
+\subsection{Scope and objectives}
+The planned implementation covers the initial historical batch and two
+incremental batches, with reproducible generation, loading, verification and
+experiments at scale factors 3, 4, 5, 6 and 10. The course requires a report
+and code with instructions for replication. [Update this scope to match the
+completed implementation.]
+
+\subsubsection{Evaluation questions}
+The evaluation will examine whether the transformations produce the expected
+warehouse state and how recorded load times change across scale factors.
+Correctness and reproducibility must be demonstrated independently of
+performance.
+
+\section{Background and requirements}
+\subsection{Sources and destination}
+The generator supplies XML customer actions, fixed-width financial newswire
+records, CSV files and pipe-delimited transaction and reference data. The
+destination comprises dimensional, fact, reference, message and audit tables.
+The historical batch establishes prior state; the later batches introduce
+incremental changes.
+
+\subsubsection{Academic versus official benchmark scope}
+The TPC specification defines transformation, validation, execution, audit,
+qualification, durability and reporting rules. Calculating a throughput metric
+or completing an SF5 comparison does not alone establish an official TPC
+result. This report must identify which requirements have been verified and
+which have not.
+
+\section{Architecture and implementation}
+\subsection{Pipeline design}
+The planned design uses Python for orchestration and parsing and MySQL for
+relational staging and transformation. Each run is intended to use a fresh,
+uniquely named database, with source data kept separate from generated results.
+Existing generated data should be reused only after validation. The generation
+entry point currently checks the report, expected files and audit-file pairs;
+these structural checks are not a substitute for an audit.
+
+\subsubsection{Execution phases}
+The intended workflow validates or generates inputs, initializes the warehouse,
+loads the historical batch, applies the incremental batches in order, and
+records validation and audit evidence. A benchmark run should invoke the shared
+loading pipeline only once. [Replace with the tested commands, execution
+details and actual failure-handling behavior.]
+
+\subsection{Dimensional transformations}
+History-tracking dimensions retain natural keys while assigning surrogate keys
+to versions. The specification defines effective-date intervals and daily
+granularity, including the handling of multiple changes on the same day.
+Dependent records require appropriate propagation, including customer changes
+to accounts and company changes to securities.
+
+\subsubsection{Facts and data quality}
+Fact loading requires surrogate-key lookups at the appropriate time and
+specification-defined derivations. Examples include cash balances, holdings,
+watch events and market-history measures. Invalid data must be handled using
+the messages and rules specified for the relevant transformation. [Describe
+the completed implementation, actual edge cases and deviations.]
+
+\section{Correctness and verification}
+\subsection{Testing and audit}
+The planned validation strategy combines hand-checkable fixtures, MySQL
+integration tests, source/audit reconciliation and phase validation. Row counts
+alone do not establish correctness: temporal keys, values, messages and
+relationships also require examination. Focused generation-selection,
+structural-preflight and database-initialization tests have passed. SF3 and
+newly generated SF6 passed structural preflight, and a fresh MySQL database
+was initialized with 20 tables. SF3 audit inputs (1,402 rows from 238 files)
+and all six static reference tables were also compared row-for-row with their
+loaded MySQL values. The SF3 broker snapshot contains 4,293 rows; its fields
+matched HR.csv under MySQL CHAR trailing-space semantics, and its count matched
+the generated broker audit value. SF3 produced 1,500 company versions and
+154 invalid-rating alerts; their fields and messages matched FINWIRE and
+reference data, with synthetic SCD2 cases also tested on MySQL. All 98,576
+SF3 Financial rows matched their FINWIRE values and posting-date company
+references. The SF3 security load produced 3,147 versions for 1,998 symbols;
+source events, fields, SCD2 boundaries and company-key propagation were
+checked. The SF3 customer/account/prospect load produced 6,440 customer
+versions, 16,110 account versions and 14,982 prospects; these were reconciled
+with parsed input and source counts. Gender and tier-alert interpretations
+remain unverified against the qualification tool. An independent fresh SF6
+database also loaded these historical dimensions, with no violations in the
+tested account/customer and security/company temporal relationships. A fresh
+SF3 warehouse loaded 720,710 watch placements; source event counts and tested
+temporal-key invariants matched. It also loaded 330,461 daily cash balances
+from 361,856 transactions; an independent source calculation matched every
+balance and checked account and customer temporal keys. The SF3 trade load
+produced 390,978 rows and the holdings load 362,342 rows; source fields and
+temporal relationships were independently reconciled. A corrected SF3
+market load produced 1,282,768 rows with matching daily source aggregates;
+3,660 rows across five securities were independently checked for rolling
+extremes, earnings and yield. The quarter-availability interpretation requires
+qualification comparison. These checks do not establish incremental-load
+correctness or an end-to-end audit. An attempted SF4 generation failed before
+the generator input handling was corrected; its incomplete output was retained.
+
+\subsubsection{Qualification-oriented checks}
+TPC-DI specifies SF5 for its qualification environment and provides for
+comparison against expected results. [State whether the reference tool and
+data were available, what was executed, and the observed outcome. Do not
+describe an unexecuted check as passed.]
+
+\section{Experimental methodology}
+\subsection{Environment and workload}
+The intended experiment uses scale factors 3, 4, 5, 6 and 10, with one or more
+fresh runs per scale factor. [Record actual hardware, operating system, MySQL,
+Python, Java, generator version, configuration, run count and input provenance.]
+
+\subsubsection{Timing and metrics}
+Phase completion records and generator-reported input row counts support the
+specification's throughput calculation. Incremental throughput uses a minimum
+denominator of 1800 seconds, and the combined metric is the truncated geometric
+mean of historical throughput and the smaller incremental throughput. [Record
+the actual measurement boundaries, formulas, compliance limitations and
+observed timings.]
+
+\section{Results and discussion}
+\subsection{Correctness and performance results}
+[Insert verified per-scale-factor audit outcomes, source counts, elapsed times,
+throughputs, CSV result tables and PNG charts. Identify failed, missing and
+incomplete runs explicitly.]
+
+\subsubsection{Threats to validity}
+[Discuss environment variability, workload size, single-run uncertainty,
+unavailable reference checks and any implementation deviations. Draw
+conclusions only from the evidence collected.]
+
+\section{Conclusion}
+\subsection{Findings and limitations}
+[Summarize verified accomplishments and remaining limitations after experiments.
+Do not present planned behavior as an observed result.]
+
+\subsubsection{Future work}
+[Identify improvements supported by observed issues and measurements.]
+
+\section{Reproduction and references}
+\subsection{Reproduction}
+[Provide tested prerequisites, toolkit acquisition and license steps, exact
+commands, input/output locations, configuration and safe result cleanup.]
+
+\subsubsection{Sources and artifacts}
+Primary sources are the TPC-DI v1.1.0 specification and the project course
+instructions. [Add full bibliographic references, implementation versions,
+artifact locations and any other sources actually used.]
+\end{document}

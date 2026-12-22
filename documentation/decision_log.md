@@ -1,0 +1,520 @@
+# Decision log
+
+This is a living record. Before each implementation phase, read its relevant
+files and specification sections, refine the phase plan, and add decisions
+with context, alternatives, consequences, and verification. Record changes to
+earlier decisions rather than silently replacing them.
+
+## D01: Academic scope and claims
+
+- **Decision:** implement and evaluate a reproducible TPC-DI-based MySQL
+  warehouse for the course; do not claim official TPC certification without
+  demonstrating every applicable requirement.
+- **Alternative:** aim for a formally published TPC result.
+- **Consequence:** report actual evidence and deviations, including limitations
+  of durability, pricing, independent audit, or reference comparison.
+- **Verification:** review every claim against captured results and the
+  specification before handoff.
+
+## D02: Implementation architecture
+
+- **Decision:** use Python for orchestration and format parsing and MySQL SQL
+  for relational staging and transformations.
+- **Alternative:** shell/SQL with a separate XML parser.
+- **Consequence:** declare and document a reproducible Python environment;
+  test parsing and SQL independently and together.
+- **Verification:** small input fixtures and MySQL integration tests.
+
+## D03: Scale factors and input reuse
+
+- **Decision:** support SF3, SF4, SF5, SF6 and SF10; default to SF3. Validate
+  and reuse existing complete matching generated data; fail without overwriting
+  incomplete or conflicting data.
+- **Alternative:** fail for every existing nonempty input directory.
+- **Consequence:** completeness checks and generator/version provenance are
+  required before reuse.
+- **Verification:** tests for complete, incomplete, mismatched and missing data.
+
+## D04: Database isolation and loading
+
+- **Decision:** use a fresh, uniquely named database per run. Benchmarking
+  invokes the shared load pipeline once; the main command does not load twice.
+- **Alternative:** reuse one mutable warehouse, or run a separate validation
+  load before each benchmark.
+- **Consequence:** retain run databases for inspection; do not silently drop or
+  reset them. Database cleanup is outside result cleanup and requires separate
+  explicit approval.
+- **Verification:** tests for name collisions, call count and clean-run state.
+
+## D05: Results, cleanup, and reports
+
+- **Decision:** save per-run evidence, CSV result tables and PNG charts.
+  Result cleanup is scoped, previewed, explicitly confirmed, and does not
+  remove datasets, databases, volumes or the toolkit. Keep separate LaTeX
+  template and report sources, using placeholders for unverified findings.
+- **Alternative:** overwrite previous outputs or automatically purge all
+  databases and generated data.
+- **Consequence:** document result storage and retained database lifecycle;
+  never treat missing results as successful measurements.
+- **Verification:** scoped cleanup tests and inspection of report claims and
+  result artifacts. Do not compile LaTeX or install a compiler.
+
+## Phase 0: Documentation baseline
+
+- **Context:** implementation status and documentation differ; the audit loader
+  combines shell syntax with a SQL input path, and the loaders contain
+  machine-specific paths.
+- **Decision:** document these as unverified or incomplete and use
+  [project_plan.md](project_plan.md) as the phase and acceptance-gate reference.
+- **Alternatives:** present the repository as a finished benchmark or discard
+  the existing work without assessing it.
+- **Consequences:** each subsequent phase must reread the current code and
+  applicable specification before its detailed plan and implementation.
+- **Verification:** documentation review; execution evidence is still required.
+
+## Phase 1: Generation entry point
+
+- **Context:** the existing Bash script supports one SF and refuses every
+  nonempty output directory; Compose already runs that script using Java 8.
+  Windows has the Python launcher and Docker, while `python` and the MySQL
+  client are not available directly on PATH in the inspected environment.
+- **Decision:** add a standard-library Python entry point that selects one or
+  more SFs and invokes the existing Compose generator only for absent data.
+  Validate the report, expected files and audit pairs before reusing data.
+- **Alternative:** duplicate generator execution logic or replace the existing
+  working Bash/Compose integration.
+- **Consequences:** Docker is needed to generate new inputs; existing input is
+  never replaced. Structural preflight is not a content audit. Run database
+  isolation remains a separate implementation task.
+- **Verification:** focused temporary-directory tests plus a read-only check of
+  the existing SF3 input; do not regenerate or delete existing data. Seven
+  focused tests passed, and the existing SF3 passed structural preflight.
+  The Windows launcher can execute the module as
+  `py -m scripts.generate_data`; direct `python` is not available on PATH.
+  The absent-data invocation was tested with a mock, not with a new DIGen run.
+
+## Phase 1: Isolated MySQL initialization
+
+- **Context:** Compose currently creates a fixed database on first volume
+  initialization. That database may contain existing user data and cannot serve
+  as the clean warehouse for a new run.
+- **Decision:** generate a unique run database name, create it without
+  `IF NOT EXISTS`, and execute the warehouse DDL against that name. Connect via
+  the MySQL client in the running Compose container and do not pass its password
+  as a command argument. Retain even partially initialized databases for
+  inspection; never drop them automatically.
+- **Alternative:** reuse, truncate, or recreate the Compose default database.
+- **Consequences:** the Compose database service must already be running, and
+  failures can leave a named partial database; initialization reports the name.
+  Input loading and benchmark orchestration are separate work.
+- **Verification:** test name validation, command construction and error
+  propagation. Six focused tests passed, and a fresh database
+  `tpcdi_sf3_73e174ba18a2439796308aee0738d31e` was initialized on the running
+  MySQL service with 20 warehouse tables. It is retained for inspection.
+  This does not verify transformation correctness or an end-to-end load.
+
+## Phase 1: Generator standard input
+
+- **Context:** an actual noninteractive SF4 generation received immediate EOF
+  on standard input. PDGF repeatedly interpreted EOF as an invalid command and
+  aborted. The incomplete SF4 directory is retained and must not be reused.
+- **Decision:** keep the generator's input pipe open during execution, without
+  sending answers or accepting a license on the user's behalf. Preserve the
+  existing incomplete-data refusal.
+- **Alternative:** feed responses to the generator or silently replace
+  incomplete data.
+- **Consequences:** generation still reports its license notice; incomplete
+  inputs require explicit human handling. SF4 cannot be generated in place
+  while its incomplete directory remains.
+- **Verification:** SF6 generation completed and passed structural preflight
+  with the input pipe held open. SF3 and SF6 reuse passed; the incomplete SF4
+  was explicitly rejected without modification. All eight generator tests and
+  six database initialization tests pass.
+
+## Phase 2: Audit input loading
+
+- **Context:** the existing shell loader sends a file containing zsh syntax to
+  MySQL. Audit CSV data includes root, batch, and per-FINWIRE files; the
+  specification's Appendix A refers to a separate `tpcdi_audit.sql` file that
+  is not present in the project SQL directory.
+- **Decision:** load audit CSVs with a strict Python parser and a transactional
+  SQL insert into a fresh run database; check the inserted row count. Repair the
+  legacy shell entry point without presenting the load itself as an audit.
+- **Alternatives:** continue piping the mixed shell/SQL file, or declare audit
+  success from the existence of generated CSVs.
+- **Consequences:** malformed files and nonempty audit tables fail explicitly;
+  actual audit comparisons and reference loading remain separate work.
+- **Verification:** focused CSV tests and a fresh MySQL integration run using
+  SF3, including checks for all FINWIRE audit files and NULL/decimal fields.
+
+## Phase 2: Audit decimal representation
+
+- **Context:** DIGen SF3 contains the audit value `31557600000`; the original
+  MySQL `DECIMAL(15,5)` column cannot represent eleven integer digits.
+- **Decision:** widen `Audit.DValue` to `DECIMAL(20,5)`, retaining five
+  fractional digits while allowing up to fifteen integer digits.
+- **Alternative:** truncate/round the value or silently omit its audit record.
+- **Consequences:** MySQL permits a wider numeric range than the specified
+  logical type; this implementation detail must be disclosed. The loader
+  rejects values that cannot be represented exactly at five fractional digits.
+- **Verification:** rerun the source-count reconciliation on a new database;
+  retain the previously created database rather than resetting it. The fresh
+  run database `tpcdi_sf3_a4a9fba53296440eba5f1099b3026dbf` loaded 1,402 rows
+  from 238 audit files; all loaded rows matched the generated source, including
+  the large decimal. Audit checks themselves have not run.
+
+## Phase 2: Portable reference loading
+
+- **Context:** the existing reference SQL embeds a personal absolute path and
+  assumes CRLF. The six reference inputs are pipe-delimited; Date and Time
+  contain textual boolean values.
+- **Decision:** parse input files with explicit field mappings and types, then
+  send bounded inserts in a transaction to the isolated run database. Require
+  empty target tables and reconcile row counts; preserve all source files.
+- **Alternative:** load hard-coded local paths or copy files into the running
+  shared database container.
+- **Consequences:** Python performs parsing within the load; benchmark timing
+  must include it. Strict errors stop a run rather than silently coercing bad
+  input. Performance requires measurement.
+- **Verification:** focused malformed-input/boolean tests and SF3 reference
+  values against MySQL. Every generated SF3 row matched its target row:
+  25,933 dates, 86,400 times, 102 industries, 6 statuses, 320 tax rates and
+  5 trade types. The load was performed in the retained test database named
+  in the preceding entry.
+
+## Phase 2: Message timestamp precision
+
+- **Context:** the specification defines warehouse DATETIME values to
+  millisecond precision and requires timing to 0.1 second; the existing
+  `DImessages` column and phase queries used whole seconds.
+- **Decision:** use MySQL `DATETIME(3)` and `CURRENT_TIMESTAMP(3)` in the
+  validation and visibility queries.
+- **Alternative:** retain second-resolution timestamps and compute timings
+  from them.
+- **Consequences:** record the MySQL-specific timestamp adaptation and use
+  fresh databases for the new DDL; existing databases are not altered.
+- **Verification:** fresh database
+  `tpcdi_sf3_ec63619aa0944474b78f5f9c697c3465` stored `.123` as 123000
+  microseconds and executed the validation and visibility queries, yielding
+  one initialization PCR and 40 visibility messages. This verifies SQL
+  execution, not concurrent visibility behavior.
+
+## Phase 2: Official audit query availability
+
+- **Context:** neither the project SQL directory nor the local DIGen build
+  archive contains the separate `tpcdi_audit.sql` named in the specification.
+  The official TPC-DI tools download requires the user to register and agree
+  to the license before receiving a download link.
+- **Decision:** retain the missing audit as an explicit limitation and do not
+  register, accept terms, or substitute audit-input counts for an audit pass.
+- **Alternative:** treat source-to-Audit ingestion reconciliation as the full
+  warehouse audit.
+- **Consequences:** an official audit remains blocked on a properly obtained
+  query and its MySQL adaptation; other independent implementation can proceed.
+- **Verification:** inspected the local archive entry names and the
+  [official download page](https://www.tpc.org/TPC_Documents_Current_Versions/download_programs/tools-download-request5.asp?bm_type=TPC-DI&bm_vers=1.1.0&mode=CURRENT-ONLY).
+
+## Phase 3: Historical broker snapshot
+
+- **Context:** the existing broker SQL uses a developer-specific path and
+  shared staging/database names. SF3 has 15,000 HR rows, including 4,293
+  brokers; its generated `HR_BROKERS` audit value is 4,293.
+- **Decision:** implement a portable CSV parser and transactional broker load
+  into the isolated run database, following the reference and audit loads.
+  Assign deterministic surrogate keys in source EmployeeID order and compare
+  the broker count with the generated audit input.
+- **Alternative:** reuse the hard-coded loader and shared staging database.
+- **Consequences:** the loader requires an empty target, nonempty DimDate, and
+  the loaded broker audit value. This count check is not the official audit.
+- **Verification:** 30 focused tests passed. The retained SF3 database
+  `tpcdi_sf3_a4a9fba53296440eba5f1099b3026dbf` contains 4,293 broker rows;
+  every field reconciled with HR.csv and the earliest DimDate, accounting for
+  MySQL CHAR retrieval's trailing-space semantics. The count equals the
+  generated `HR_BROKERS` value, not an official audit pass.
+
+## Phase 3: Historical company records
+
+- **Context:** the existing company SQL has hard-coded database and file paths.
+  SF3 contains 203 FINWIRE files and 1,500 CMP records. Company SCD2 change
+  detection must distinguish changes in source values even if invalid ratings
+  transform to NULL.
+- **Decision:** parse ordered fixed-width CMP records, collapse changes by
+  company/day, omit unchanged daily records, then insert history with reference
+  lookups and required invalid-rating alerts in a transaction.
+- **Alternative:** reuse the shared staging table and hash of transformed
+  values in the legacy SQL.
+- **Consequences:** the initial loader requires reference and audit inputs,
+  retains all source files, and does not implement company-to-security
+  propagation. It checks CMP source counts but does not execute the official
+  audit.
+- **Verification:** SF3 produced 1,500 versions and 154 alerts in retained
+  database `tpcdi_sf3_a4a9fba53296440eba5f1099b3026dbf`; every target field
+  and alert matched FINWIRE and reference sources, and the CMP count matched
+  the generated audit inputs. Synthetic same-day, unchanged, invalid-rating,
+  and SCD2 boundary cases passed against separate retained database
+  `tpcdi_sf3_b9d0d4df9dd24482b5cfc0e353025bc3`. The initial MySQL attempt
+  exposed a reference-comparison collation mismatch; it rolled back, and the
+  explicit MySQL collation adaptation passed on retry.
+
+## Phase 3: Historical financial records
+
+- **Context:** FINWIRE financial records reference companies by either numeric
+  CIK or company name and must resolve the company version effective at PTS.
+  SF3 contains 98,576 FIN records of both reference widths.
+- **Decision:** validate fixed-width fields and exact decimals, resolve
+  temporal company keys from the loaded dimension, and transactionally insert
+  Financial rows after checking `FW_FIN` input counts.
+- **Alternative:** match only current companies or silently select one
+  ambiguous historical match.
+- **Consequences:** missing or ambiguous company matches fail the load; the
+  count comparison is not the official audit. Exact name matching follows the
+  generated FINWIRE source rather than relying on a case-insensitive database
+  collation.
+- **Verification:** SF3 loaded 98,576 Financial rows into the retained
+  `tpcdi_sf3_a4a9fba53296440eba5f1099b3026dbf` database; every field and
+  posting-date company reference matched FINWIRE and company history. The
+  source count matched `FW_FIN`. CIK/name resolution across an SCD2 boundary
+  was also verified on MySQL in
+  `tpcdi_sf3_b9d0d4df9dd24482b5cfc0e353025bc3`; fixtures cover missing or
+  ambiguous matches and invalid numeric precision.
+
+## Phase 3: Historical security and company propagation
+
+- **Context:** security records refer to company history, so a company update
+  requires a corresponding security version even without a new SEC record.
+  SF3 contains 2,400 SEC records for 1,998 distinct symbols.
+- **Decision:** resolve each SEC reference to the company's natural identity
+  at posting time, then merge daily SEC events with all company-version
+  boundaries while the security is associated with that company.
+- **Alternative:** load only SEC events or join every security to the current
+  company record.
+- **Consequences:** multiple changes on the same day produce one security
+  version; historical lookups use half-open date intervals. Source audit
+  counts remain distinct from an official audit.
+- **Verification:** SF3 loaded 3,147 security versions for 1,998 symbols from
+  2,400 SEC records into `tpcdi_sf3_a4a9fba53296440eba5f1099b3026dbf`.
+  Independent checks covered every source event, target field, SCD2 boundary
+  and company key; source count matched `FW_SEC`. The company-only and
+  same-day change fixtures also passed on MySQL in
+  `tpcdi_sf3_b9d0d4df9dd24482b5cfc0e353025bc3`.
+
+## Phase 3: Historical customer, account and prospect dependency
+
+- **Context:** historical customer versions need current demographic data from
+  Prospect.csv, while Prospect.IsCustomer depends on the final active customer
+  state. The XML omits unchanged fields and uses empty elements to clear
+  values. SF3 has 4,728 NEW customer actions and 14,982 prospect rows.
+- **Decision:** parse prospect input before processing XML; derive customer
+  and account daily histories together; finalize prospect customer flags after
+  the customer history is known. Match prospect attributes case-insensitively
+  with corresponding NULLs treated alike.
+- **Alternative:** load prospect flags before customers, overwrite missing
+  XML fields with NULL, or treat customer updates independently of accounts.
+- **Consequences:** customer/account/prospect loading must be coordinated and
+  verified as a unit; early prospect parsing is not a completed table load.
+- **Verification:** fixtures for absent versus empty fields, same-day updates,
+  account propagation, demographic matching, alert boundaries, and source
+  audit counts, followed by SF3 integration checks. Initial prospect parsing
+  passed threshold and NULL-matching fixtures and parsed all 14,982 SF3
+  records; there were no duplicate match keys. Subsequent SF3 integration
+  loaded 6,440 customer versions, 16,110 account versions and 14,982 prospects
+  into `tpcdi_sf3_a4a9fba53296440eba5f1099b3026dbf`. Fields, history keys,
+  active-customer flags and 355 alert messages were reconciled against the
+  parsed source; source counts matched selected audit inputs.
+- **Interpretations needing qualification comparison:** missing gender remains
+  NULL and nonempty invalid gender becomes `U`; a NULL or invalid tier causes
+  an alert on each processed customer change. The source audit reports 251
+  invalid tiers among NEW records, including missing tiers. The official
+  comparison tool has not verified these interpretations or message counts.
+
+## Phase 3: SF6 fresh-database integration
+
+- **Context:** SF3 source reconciliation alone does not demonstrate that the
+  loaders work at another requested scale.
+- **Decision:** run the implemented historical dimensions against existing
+  structurally validated SF6 inputs in a new retained run database.
+- **Alternative:** extrapolate correctness from SF3.
+- **Consequences:** this exercises a larger dataset but does not establish a
+  complete benchmark, clean-machine reproduction or official qualification.
+- **Verification:** database `tpcdi_sf6_ebeb9fd339704268b5c0274ecfe834c6`
+  contains 8,559 brokers, 3,000 company versions, 258,055 financial rows,
+  5,528 security versions, 13,074 customer versions, 33,782 account versions
+  and 29,964 prospects. SQL checks found zero broken account/customer or
+  security/company date ranges and zero gaps in account or security histories.
+
+## Phase 4: Historical watch events and scalable staging
+
+- **Context:** SF3 WatchHistory has 900,042 chronologically ordered events,
+  including 720,710 activations and 179,332 cancellations. Cancellations must
+  refer to the original placement even after dimension surrogate keys change.
+- **Decision:** validate source event sequences, stream the source through
+  client-local MySQL input into a temporary staging table, pair events by
+  customer and symbol, and resolve placement-date dimension keys. Add
+  natural-key/date lookup indexes to newly created warehouse schemas.
+- **Alternative:** load all events into Python memory, issue one database
+  command per record, or resolve cancellations using only current keys.
+- **Consequences:** the Compose MySQL service must permit LOCAL INFILE for
+  this loader. SQL errors and missing joins fail the transaction; no existing
+  databases or files are removed. Staging and index creation are part of the
+  measured pipeline if used in a benchmark.
+- **Verification:** SF3 fresh database
+  `tpcdi_sf3_f3ff95eaee0c48c9a986c923f5870cd0` loaded 720,710 placements from
+  900,042 events, including 179,332 cancellations and 541,378 open watches.
+  SQL checks found zero missing keys, invalid placement-date dimension ranges,
+  backwards cancellation dates or wrong batch IDs. Separate fixture databases
+  exercised same-day reactivation, cancellation across dimension changes,
+  missing joins and conversion warnings without partial target rows.
+
+## Phase 4: Watch placement grain
+
+- **Context:** the existing `FactWatches` primary key excludes the possibility
+  of removing and re-adding the same customer/security watch on the same day.
+  The specification does not prohibit that sequence and stores only dates.
+- **Decision:** retain a nonunique lookup index instead of enforcing the
+  proposed unique key in newly created schemas.
+- **Alternative:** reject otherwise valid event sequences or merge distinct
+  same-day watches.
+- **Consequences:** identical-looking fact rows are possible when separate
+  same-day placements have the same date keys. Existing databases remain
+  unchanged unless explicitly adapted for the isolated integration test.
+- **Verification:** two same-day placements with different cancellation dates
+  were stored in fresh MySQL fixture database
+  `tpcdi_sf3_dcdb83b21a484cf1aa132aa96dd02192`.
+
+## Phase 4: Historical daily cash balances
+
+- **Context:** historical cash inputs are not necessarily ordered, and an
+  account's surrogate key can change while its cumulative cash continues.
+  SF3 contains 361,856 cash transactions.
+- **Decision:** validate and stream source data into temporary staging, group
+  by natural account/day, apply a cumulative sum across that natural account,
+  and resolve the account/customer/date keys valid on each transaction day.
+- **Alternative:** accumulate independently per surrogate key or depend on
+  input ordering.
+- **Consequences:** add a natural-account/date index to fresh schemas; strict
+  checks reject missing or ambiguous dimension joins and nonrepresentable
+  values without committing target rows.
+- **Verification:** a MySQL fixture with unordered transactions checked
+  same-day netting, negative balances and an account/customer surrogate-key
+  change. Separate missing-join and conversion-warning fixtures failed
+  explicitly without inserting rows. In retained SF3 database
+  `tpcdi_sf3_f3ff95eaee0c48c9a986c923f5870cd0`, 361,856 input transactions
+  produced 330,461 daily balances. An independent source calculation matched
+  every balance and checked the account/customer temporal keys and batch IDs.
+  All 54 unit tests passed after extracting shared numeric/timestamp parsing.
+  The opt-in integration fixture can be rerun in PowerShell with
+  `$env:TPCDI_MYSQL_INTEGRATION='1'; py -m unittest discover -s tests -p 'test_load_cash_balances.py' -v`.
+  It creates and retains a new fixture database, including
+  `tpcdi_sf3_06110b8af478414c92a71fe0c9ca77d0` from this run. These checks do
+  not constitute the official audit.
+
+## Phase 4: Historical trade loading plan
+
+- **Context:** clauses 4.5.8.1--4.5.8.4 require one trade record with creation
+  and optional closure dates, while security and account keys must remain those
+  of the earliest encountered history event. The historical sources are ordered
+  by trade ID, and the Time dimension lookup needs an index for a set-based load.
+- **Decision:** validate and merge both streams by ID into a temporary local
+  file; resolve keys using the earliest event and write trades and alerts in
+  the same transaction. Add a time-value lookup index to newly created schemas.
+- **Alternative:** load at closure-time dimension keys or issue per-row queries.
+- **Consequences:** temporary disk space is required; unmatched or ambiguous
+  history, reference, date, time or dimension joins fail explicitly. Existing
+  warehouses are not modified except a task-owned fixture used for testing.
+- **Verification:** paired-source unit tests cover ordering, unmatched IDs,
+  numeric errors and invalid event sequences. MySQL fixtures checked open and
+  closed trades spanning dimension versions, exact alert messages, missing
+  keys and input warnings. Retained SF3 warehouse
+  `tpcdi_sf3_f3ff95eaee0c48c9a986c923f5870cd0` loaded 390,978 trades from
+  982,180 history events. An independent comparison checked every trade's
+  source fields, event timestamps and temporal dimension keys; 38 commission
+  alerts and 25 fee alerts match the generated audit counts. Qualification
+  and the official audit remain pending.
+
+## Phase 4: Historical holdings plan and grain
+
+- **Context:** clauses 2.2.2.9 and 4.5.10 derive a holding fact for each
+  holding-history record and do not require the current trade ID to be unique.
+  The existing primary key on CurrentTradeID imposes an unsupported limit;
+  SF3 happens to contain 362,342 distinct current trade IDs.
+- **Decision:** preserve each source record and replace that primary key with
+  a nonunique current-trade lookup index in new schemas. Resolve the current
+  trade's close keys and price, and require the original trade to exist too.
+- **Alternative:** reject or collapse valid records sharing a current trade.
+- **Consequences:** duplicate-looking fact rows are possible; loading needs
+  explicit source/target count checks and missing-trade detection.
+- **Verification:** MySQL fixtures covered multiple holdings for one current
+  trade, negative holdings and missing/incomplete trades. SF3 warehouse
+  `tpcdi_sf3_f3ff95eaee0c48c9a986c923f5870cd0` loaded 362,342 records;
+  independent comparison matched every source trade pair and quantity and
+  checked all current-trade keys, prices and batch IDs.
+
+## Phase 4: Historical market history plan
+
+- **Context:** clauses 4.5.11.1--4.5.11.3 require calendar-year extremes
+  across security versions, earliest-date ties, four-quarter EPS across company
+  versions and an alert when no earnings exist. Historical DailyMarket ordering
+  is not guaranteed. The Financial target stores quarter start but not the FIN
+  posting date.
+- **Decision:** sort validated market input locally by symbol/date and compute
+  exact rolling extremes; join temporal dimensions in MySQL. Interpret the
+  previous four quarters as the latest four financial quarters completed by the
+  market date, using quarter start plus three months; use any available subset.
+  A zero EPS sum yields NULL P/E with a diagnostic distinct from the specified
+  missing-earnings alert. This interpretation needs qualification comparison.
+- **Alternative:** assume file order, compare only identical surrogate keys, or
+  silently divide by zero. The absent posting date cannot support a reliable
+  announcement-availability calculation from Financial alone.
+- **Consequences:** temporary disk and indexes are needed; missing joins and
+  duplicates fail explicitly, and earnings availability is an explicit
+  implementation assumption rather than a certification claim.
+- **Verification:** hand-check ties, year boundaries, missing/zero EPS and
+  cross-version lookups, then compare SF3 against independent calculations.
+  An initial load into `tpcdi_sf3_f3ff95eaee0c48c9a986c923f5870cd0` exposed
+  that its Financial table was empty: every market row was incorrectly
+  classified as missing earnings. Those market facts and alerts are invalid,
+  retained for diagnosis, and must not be used as evidence. The loader now
+  requires Financial row counts to match the FINWIRE audit inputs before
+  proceeding. A new isolated database
+  `tpcdi_sf3_3bf022e44f844bab944a29e89fdd1d4e` was populated from the checked
+  SF3 historical tables, including all 98,576 Financial rows; company-key
+  mappings were checked before the copy. The corrected load produced 1,282,768
+  market rows, with zero missing-earnings alerts and zero zero-EPS diagnostics.
+  Per-day source counts, price sums and volume sums all matched, with no
+  temporal invariant violations. An independent calculation verified 3,660
+  rows across five securities, including extrema, earnings and yield.
+  MySQL fixtures exercised missing earnings, zero EPS, changing dimension keys,
+  exact messages and missing joins. The reproducible opt-in fixture runs with
+  `$env:TPCDI_MYSQL_INTEGRATION='1'; py -m unittest discover -s tests -p 'test_historical_facts_mysql.py' -v`
+  and retains its generated database. These results do not resolve the
+  interpretation or demonstrate official qualification.
+
+## Open schema question: trade identifier width
+
+- **Context:** clause 2.2.1 defines source `TRADE_T` as NUM(15), whereas the
+  DimTrade and FactHoldings field tables describe their trade identifiers as
+  `IDENT_T`, NUM(11). The current schema and loaders enforce eleven digits.
+- **Decision:** retain the declared target width for now and reject identifiers
+  that exceed it explicitly; do not silently truncate them.
+- **Consequence:** larger generated inputs must be checked before declaring all
+  requested scale factors supported. Resolve the specification discrepancy
+  against the licensed toolkit or qualification data before changing the DDL.
+
+## Phase 5: Incremental customer, account and prospect plan
+
+- **Context:** clauses 4.4.1 and 4.6.1/4.6.4/4.6.14 require one daily
+  customer/account version per changed key, prospect-driven customer updates,
+  propagation of customer keys and inactive status to accounts, and three
+  prospect status messages. Customer and account CDC inputs are DSN-ordered.
+- **Decision:** load the existing current snapshots, merge the incoming
+  prospect snapshot and ordered CDC changes, calculate the final batch state,
+  and apply expiration/insertion and prospect changes atomically. Use current
+  broker, tax, status and date references and validate insert/update flags.
+- **Alternative:** apply each CDC record directly, which could create multiple
+  same-day dimension versions and miss prospect-driven propagation.
+- **Consequences:** temporary in-memory state scales with current dimensions and
+  prospects. Event-level alerts and final-state records must be distinguished;
+  batch failures must leave no partial dimension/prospect changes.
+- **Verification:** small repeated-update/propagation/unchanged-prospect
+  fixtures, then Batch2 and Batch3 SF3 checks against generated audit counts,
+  temporal invariants and required status messages.

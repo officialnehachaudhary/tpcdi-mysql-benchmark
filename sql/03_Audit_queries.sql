@@ -1,4 +1,7 @@
 --Insert all _audit.csv files of Batch 1 inside the Audit Table.
+-- Legacy zsh example below: this file is not executable SQL and is not the
+-- official audit query. Use scripts/load_audit.sh or scripts.load_audit_data
+-- to load expected audit values; loading them does not perform audit checks.
 
 setopt local_options null_glob
 

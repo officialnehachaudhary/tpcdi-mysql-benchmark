@@ -51,10 +51,17 @@ mkdir -p "$out_dir"
 args=(-sf "$sf" -o "$out_dir")
 if [[ -n $jvm_opts ]]; then args+=(-jvm "$jvm_opts"); fi
 
-# DIGen finds PDGF relative to the working directory.
-cd "$digen_dir"
+# DIGen finds PDGF relative to the working directory and expects a lowercase
+# pdgf directory on case-sensitive filesystems. Stage its inputs outside the
+# read-only toolkit so the vendor files remain unchanged.
+work_dir=$(mktemp -d)
+trap 'rm -rf "$work_dir"' EXIT
+cp "$digen_dir/DIGen.jar" "$work_dir/DIGen.jar"
+cp -R "$digen_dir/PDGF" "$work_dir/PDGF"
+ln -s PDGF "$work_dir/pdgf"
+cd "$work_dir"
 echo "Generating TPC-DI SF $sf into $out_dir with $java_version"
-echo "PDGF will ask you to accept the TPC EULA before it starts."
+echo "DIGen displays its license notice before generation."
 start=$(date +%s)
 "$java_bin" -jar DIGen.jar "${args[@]}"
 

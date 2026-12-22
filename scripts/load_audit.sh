@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fill the Audit table with every *_audit.csv DIGen generated for one scale factor:
-# the batch-level files via sql/03_Audit_queries.sql, then all Batch<N>/*_audit.csv.
+# root-level files and all Batch<N>/*_audit.csv files.
 #
 # Usage: scripts/load_audit.sh <scale_factor> [mysql client options...]
 #   e.g. scripts/load_audit.sh 4 -u root tpcdi
@@ -12,6 +12,10 @@ if [[ $# -lt 1 ]]; then
 fi
 sf=$1
 shift
+if ! [[ $sf =~ ^[0-9]+$ ]]; then
+  echo "invalid scale factor: $sf" >&2
+  exit 2
+fi
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 data_dir=$repo_root/data/tpcdi/sf$sf
@@ -22,14 +26,19 @@ fi
 
 # LOAD DATA LOCAL INFILE paths are relative to the client's working directory.
 cd "$data_dir"
+shopt -s nullglob
+files=(*_audit.csv Batch[123]/*_audit.csv)
+if (( ${#files[@]} == 0 )); then
+  echo "no audit files found in $data_dir" >&2
+  exit 1
+fi
 {
-  cat "$repo_root/sql/03_Audit_queries.sql"
-  for f in Batch*/*_audit.csv; do
-    [[ -e $f ]] || continue
+  for f in "${files[@]}"; do
     cat <<SQL
 LOAD DATA LOCAL INFILE '$f'
 INTO TABLE Audit
 FIELDS TERMINATED BY ','
+OPTIONALLY ENCLOSED BY '"'
 LINES TERMINATED BY '\n'
 IGNORE 1 LINES
 (DataSet, @BatchID, @Date, Attribute, @Value, @DValue)
