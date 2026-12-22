@@ -56,9 +56,11 @@ Generated input and the toolkit are excluded from the code package.
 
 The standalone loading and benchmark commands require existing valid inputs.
 Benchmark runs retain a uniquely named MySQL database and write per-scale JSON,
-a CSV summary and, when metrics exist, a PNG chart under `results/`. Results
+a CSV summary and, when metrics exist, PNG charts under `results/`. Results
 mark the official audit unavailable; failed and unfinished runs are not
-successes. Cleanup previews managed results unless `--yes` is given and never
+successes. Input files are hashed before and after each load; the pre-run read
+can warm filesystem caches and influence timings. Cleanup previews managed
+results unless `--yes` is given and never
 deletes datasets, databases, Docker volumes or unrelated files. A separate,
 explicit decision is required to remove retained databases.
 

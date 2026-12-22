@@ -6,6 +6,9 @@ MySQL. The intended pipeline ingests multi-format DIGen data, processes historic
 and incremental batches, and verifies the warehouse. End-to-end loading and
 the official audit are not yet complete; see
 [documentation/project_plan.md](documentation/project_plan.md).
+The supported Python and Docker commands and current verification status are
+in [README.md](README.md); the manual workflow below is historical context,
+not the tested orchestration procedure.
 
 ---
 

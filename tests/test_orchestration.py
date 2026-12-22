@@ -49,6 +49,80 @@ class BenchmarkMetricsTests(unittest.TestCase):
             self.assertEqual(row["error"], "failed")
             self.assertFalse((directory / "derived_rps.png").exists())
 
+    def test_run_preserves_success_and_failure_and_calls_each_load_once(self):
+        try:
+            import matplotlib
+        except ImportError:
+            self.skipTest("install requirements.txt to test chart output")
+        self.assertTrue(matplotlib.__version__)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for sf in (3, 5):
+                data = root / "data" / "tpcdi" / f"sf{sf}"
+                data.mkdir(parents=True)
+                (data / "digen_report.txt").write_text(
+                    "\n".join(f"writer - TotalRecords for Batch{x}: {x}" for x in (1, 2, 3)),
+                    encoding="utf-8",
+                )
+
+            def load(sf, progress):
+                if sf == 5:
+                    raise ValueError("fixture failure")
+                progress(database="fixture", pcr=PCR, visibility_max_gap_seconds=20)
+
+            with patch.object(run_benchmark, "ROOT", root), \
+                 patch.object(run_benchmark, "RESULTS", root / "results"), \
+                 patch.object(run_benchmark, "validate_dataset"), \
+                 patch.object(run_benchmark, "implementation_inventory", return_value={"fixture": "hash"}), \
+                 patch.object(run_benchmark, "version", return_value="fixture"), \
+                 patch.object(run_benchmark, "execute_sql", return_value="fixture"), \
+                 patch.object(run_benchmark, "load_scale", side_effect=load) as loader:
+                directory, records = run_benchmark.run([3, 5])
+            self.assertEqual(loader.call_count, 2)
+            self.assertEqual([record["status"] for record in records], ["completed", "failed"])
+            self.assertEqual(json.loads((directory / "sf5.json").read_text())["error"], "fixture failure")
+            self.assertEqual((directory / "derived_rps.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertEqual((directory / "phase_elapsed.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+            with (directory / "summary.csv").open(newline="", encoding="utf-8") as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertTrue(rows[0]["derived_rps"])
+            self.assertEqual(rows[0]["historical_rows"], "1")
+            self.assertEqual(rows[0]["incremental_1_seconds"], "1800.0")
+            self.assertEqual(rows[0]["incremental_2_rows"], "3")
+            self.assertEqual(rows[1]["derived_rps"], "")
+
+    def test_changed_source_fails_after_loading(self):
+        try:
+            import matplotlib
+        except ImportError:
+            self.skipTest("install requirements.txt to test chart output")
+        self.assertTrue(matplotlib.__version__)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "data" / "tpcdi" / "sf3"
+            data.mkdir(parents=True)
+            report = data / "digen_report.txt"
+            report.write_text(
+                "\n".join(f"writer - TotalRecords for Batch{x}: {x}" for x in (1, 2, 3)),
+                encoding="utf-8",
+            )
+
+            def mutate(sf, progress):
+                progress(pcr=PCR, visibility_max_gap_seconds=20)
+                report.write_text("changed", encoding="utf-8")
+
+            with patch.object(run_benchmark, "ROOT", root), \
+                 patch.object(run_benchmark, "RESULTS", root / "results"), \
+                 patch.object(run_benchmark, "validate_dataset"), \
+                 patch.object(run_benchmark, "implementation_inventory", return_value={"fixture": "hash"}), \
+                 patch.object(run_benchmark, "version", return_value="fixture"), \
+                 patch.object(run_benchmark, "execute_sql", return_value="fixture"), \
+                 patch.object(run_benchmark, "load_scale", side_effect=mutate):
+                _, records = run_benchmark.run([3])
+            self.assertEqual(records[0]["status"], "failed")
+            self.assertIn("source files changed", records[0]["error"])
+            self.assertNotIn("metrics", records[0])
+
 
 class PipelineTests(unittest.TestCase):
     def test_load_calls_each_loader_once_and_uses_four_validations(self):
@@ -105,6 +179,14 @@ class PipelineTests(unittest.TestCase):
                 worker.start()
             with self.assertRaisesRegex(RuntimeError, "visibility query failed"):
                 worker.stop()
+
+    def test_visibility_cadence_is_measured_between_query_starts(self):
+        worker = load_data.VisibilityWorker("db", interval=2)
+        with patch.object(load_data, "run_sql_file"), \
+             patch.object(load_data.time, "monotonic", side_effect=[0, 1, 1.6]), \
+             patch.object(worker.stop_event, "wait", return_value=True) as wait:
+            worker._run()
+        self.assertAlmostEqual(wait.call_args.args[0], 1.4)
 
 
 @unittest.skipUnless(os.environ.get("TPCDI_MYSQL_INTEGRATION") == "1",

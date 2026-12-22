@@ -2,6 +2,10 @@
 
 This guide covers the prerequisites, local environment configuration, MySQL database preparation, and source data generation using the official TPC-DI `DIGen.jar` utility.
 
+For the supported Python orchestration, current status, and safe cleanup
+instructions, use [README.md](README.md). Manual examples below are historical
+context and do not establish an end-to-end audit.
+
 ---
 
 ## Windows: WSL2 and Docker Desktop

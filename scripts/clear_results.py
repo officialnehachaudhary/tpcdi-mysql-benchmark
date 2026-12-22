@@ -37,7 +37,7 @@ def plan(scales):
             raise ValueError(f"missing result manifest: {manifest}")
         if json.loads(manifest.read_text(encoding="utf-8")).get("kind") != "tpcdi-academic-results-v1":
             raise ValueError(f"unrecognized result manifest: {manifest}")
-        allowed = {"manifest.json", "summary.csv", "derived_rps.png"}
+        allowed = {"manifest.json", "summary.csv", "derived_rps.png", "phase_elapsed.png"}
         allowed.update(f"sf{sf}.json" for sf in SCALE_FACTORS)
         unknown = [path for path in files if path.name not in allowed]
         if unknown:
@@ -77,13 +77,16 @@ def main(argv=None):
                 path.unlink()
             if remaining:
                 records = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(remaining)]
-                chart = directory / "derived_rps.png"
-                if chart.exists():
-                    chart.unlink()
+                for name in ("derived_rps.png", "phase_elapsed.png"):
+                    chart = directory / name
+                    if chart.exists():
+                        chart.unlink()
                 write_summary(directory, records)
             else:
-                for path in directory.iterdir():
-                    path.unlink()
+                for name in ("manifest.json", "summary.csv", "derived_rps.png", "phase_elapsed.png"):
+                    path = directory / name
+                    if path.exists():
+                        path.unlink()
                 os.rmdir(directory)
     except (OSError, ValueError, json.JSONDecodeError, ImportError) as exc:
         print(f"Result cleanup failed: {exc}", file=sys.stderr)

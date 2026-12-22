@@ -72,7 +72,9 @@ class VisibilityWorker:
             self._query(1)
             self._query(2)
             self.started_event.set()
-            while not self.stop_event.wait(self.interval):
+            while not self.stop_event.wait(
+                max(0, self.starts[-1][1] + self.interval - time.monotonic())
+            ):
                 self._query(2)
         except (OSError, RuntimeError) as exc:
             self.error = exc
@@ -96,6 +98,7 @@ class VisibilityWorker:
 def load_scale(sf, progress=lambda **kwargs: None):
     """Execute one academic run; progress receives phase and database updates."""
     validate_dataset(ROOT / "data" / "tpcdi" / f"sf{sf}", sf)
+    steps = []
     progress(phase="initialization")
     database = initialize_run_database(sf)
     progress(database=database)
@@ -103,13 +106,16 @@ def load_scale(sf, progress=lambda **kwargs: None):
     progress(phase="historical")
     start_phase(database, 1)
     for loader in HISTORICAL_LOADERS:
+        progress(loader=loader.__name__)
         print(f"SF{sf}: {loader.__name__}", flush=True)
-        loader(sf, database)
+        result = loader(sf, database)
+        steps.append({"batch": 1, "loader": loader.__name__, "result": result})
+        progress(steps=steps)
     run_sql_file(database, "tpcdi_validation.sql")
 
+    increment_start = time.monotonic()
     progress(phase="incremental_1")
     start_phase(database, 2)
-    increment_start = time.monotonic()
     worker = VisibilityWorker(database)
     try:
         worker.start()
@@ -119,18 +125,29 @@ def load_scale(sf, progress=lambda **kwargs: None):
                 start_phase(database, batch)
             for loader in INCREMENTAL_LOADERS:
                 worker.check()
+                progress(loader=loader.__name__)
                 print(f"SF{sf} Batch{batch}: {loader.__name__}", flush=True)
-                loader(sf, database, batch)
+                result = loader(sf, database, batch)
+                steps.append({"batch": batch, "loader": loader.__name__, "result": result})
+                progress(steps=steps)
             run_sql_file(database, "tpcdi_validation.sql")
         increment_end = time.monotonic()
     finally:
         worker.stop()
-    starts1 = [instant for number, instant in worker.starts if number == 1]
-    starts2 = [instant for number, instant in worker.starts if number == 2]
+    starts1 = [instant for number, instant in worker.starts if number == 1 and instant <= increment_end]
+    starts2 = [instant for number, instant in worker.starts if number == 2 and instant <= increment_end]
+    if not starts1 or not starts2:
+        raise RuntimeError("visibility queries did not start during incremental phases")
     gaps = [starts1[0] - increment_start, abs(starts2[0] - starts1[0])]
     gaps.extend(b - a for a, b in zip(starts2, starts2[1:]))
     gaps.append(increment_end - starts2[-1])
-    progress(phase="audit", visibility_max_gap_seconds=max(gaps))
+    progress(
+        phase="audit", visibility_max_gap_seconds=max(gaps),
+        visibility_starts=[
+            {"query": number, "seconds_after_increment_start": instant - increment_start}
+            for number, instant in worker.starts
+        ],
+    )
     run_sql_file(database, "tpcdi_visibility_1.sql")
     pcr = execute_sql(
         "SELECT BatchID,MessageDateAndTime FROM DImessages "

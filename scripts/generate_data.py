@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -119,7 +120,9 @@ def generate_or_reuse(sf):
         print(f"SF{sf}: existing data passed structural preflight: {directory}", flush=True)
         return
     print(f"SF{sf}: generating data using Docker Compose", flush=True)
-    command = ["docker", "compose", "--profile", "tools", "run", "--rm", "digen", str(sf)]
+    container = f"tpcdi_digen_sf{sf}_{uuid4().hex}"
+    command = ["docker", "compose", "--profile", "tools", "run", "--rm",
+               "--name", container, "digen", str(sf)]
     directory.parent.mkdir(parents=True, exist_ok=True)
     marker = directory.parent / f".sf{sf}_generation_incomplete"
     with marker.open("x", encoding="utf-8") as stream:
@@ -131,13 +134,21 @@ def generate_or_reuse(sf):
     ) as process:
         for line in process.stdout:
             print(line, end="", flush=True)
-            if "Exception in thread" in line:
+            if "Exception in thread" in line and not failed_thread:
                 failed_thread = True
+                stopped = subprocess.run(
+                    ["docker", "stop", container], cwd=ROOT, capture_output=True, text=True,
+                )
+                if stopped.returncode:
+                    raise RuntimeError(
+                        f"SF{sf}: DIGen thread failed and container stop failed: "
+                        f"{stopped.stderr.strip()}"
+                    )
         returncode = process.wait()
-    if returncode:
-        raise subprocess.CalledProcessError(returncode, command)
     if failed_thread:
         raise RuntimeError(f"SF{sf}: DIGen reported an uncaught thread exception; data retained at {directory}")
+    if returncode:
+        raise subprocess.CalledProcessError(returncode, command)
     validate_dataset(directory, sf, ignore_generation_marker=True)
     marker.unlink()
     print(f"SF{sf}: generated data passed structural preflight: {directory}", flush=True)
@@ -145,13 +156,14 @@ def generate_or_reuse(sf):
 
 def main(argv=None):
     scale_factors = select_scale_factors(argv)
-    try:
-        for sf in scale_factors:
+    failed = False
+    for sf in scale_factors:
+        try:
             generate_or_reuse(sf)
-    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
-        print(f"Data generation failed: {exc}", file=sys.stderr)
-        return 1
-    return 0
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
+            failed = True
+            print(f"SF{sf}: data generation failed: {exc}", file=sys.stderr)
+    return int(failed)
 
 
 if __name__ == "__main__":

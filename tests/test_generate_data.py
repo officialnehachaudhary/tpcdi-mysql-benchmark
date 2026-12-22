@@ -2,7 +2,7 @@ import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "generate_data.py"
@@ -21,6 +21,11 @@ class ScaleFactorTests(unittest.TestCase):
         for arguments in (["--sf", "2"], ["--sf"], ["--sf", "3", "--all"]):
             with self.subTest(arguments=arguments), self.assertRaises(SystemExit):
                 generate_data.select_scale_factors(arguments)
+
+    def test_generation_continues_to_next_scale_after_failure(self):
+        with patch.object(generate_data, "generate_or_reuse", side_effect=[ValueError("broken"), None]) as generate:
+            self.assertEqual(generate_data.main(["--sf", "4", "6"]), 1)
+        self.assertEqual([call.args for call in generate.call_args_list], [(4,), (6,)])
 
 
 class DatasetValidationTests(unittest.TestCase):
@@ -80,7 +85,8 @@ class DatasetValidationTests(unittest.TestCase):
             run.return_value.__enter__.return_value.wait.return_value = 0
             generate_data.generate_or_reuse(4)
             run.assert_called_once_with(
-                ["docker", "compose", "--profile", "tools", "run", "--rm", "digen", "4"],
+                ["docker", "compose", "--profile", "tools", "run", "--rm",
+                 "--name", ANY, "digen", "4"],
                 cwd=self.root, stdin=generate_data.subprocess.PIPE,
                 stdout=generate_data.subprocess.PIPE, stderr=generate_data.subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace",
@@ -101,12 +107,15 @@ class DatasetValidationTests(unittest.TestCase):
     def test_java_thread_exception_rejects_even_successful_exit(self):
         with patch.object(generate_data, "ROOT", self.root), \
              patch.object(generate_data.subprocess, "Popen") as run, \
+             patch.object(generate_data.subprocess, "run") as stop, \
              patch.object(generate_data, "validate_dataset") as validate:
             process = run.return_value.__enter__.return_value
             process.stdout = iter(["Exception in thread \"writer\" java.nio.BufferOverflowException\n"])
             process.wait.return_value = 0
+            stop.return_value.returncode = 0
             with self.assertRaisesRegex(RuntimeError, "uncaught thread exception"):
                 generate_data.generate_or_reuse(4)
+            self.assertEqual(stop.call_args.args[0][:2], ["docker", "stop"])
             validate.assert_not_called()
             self.assertTrue((self.root / "data" / "tpcdi" / ".sf4_generation_incomplete").exists())
 

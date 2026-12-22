@@ -39,6 +39,32 @@ earlier decisions rather than silently replacing them.
   and a separately authorized recovery, not an automatic overwrite.
 - **Verification:** unit tests exercise the thread-exception/successful-exit
   case, marker persistence, and preflight refusal.
+- **Recovery:** the task-owned stuck SF5 generator container was stopped; its
+  files and failure marker remain. A later SF10 generation completed and passed
+  structural preflight (15,980,433, 67,451 and 67,381 reported rows). A fresh
+  SF3 end-to-end attempt was started while that generator was active, so its
+  timings cannot be interpreted as isolated measurements.
+
+## D33: Measurement and cleanup orchestration
+
+- **Decision:** run a single shared load per scale into a retained fresh
+  database. Capture PCR-derived timings, visibility starts and cadence,
+  generator report and hash, software/database settings, per-scale failures,
+  CSV and PNG in unique result directories. Explicitly label the audit
+  unavailable and the result unofficial.
+- **Alternative:** load separately for validation and benchmark, or overwrite
+  one shared result file and database.
+- **Consequence:** interrupted records remain in progress and require
+  inspection; source data and databases are not removed by result cleanup.
+  The visibility worker uses independent MySQL client sessions.
+- **Provenance update:** later runs hash every input before and after the load
+  and record hashes for Python, SQL, Compose and requirements files. The
+  initial SF3 run began before this feature and before subsequent orchestration
+  edits, so it lacks those fingerprints and is preliminary. Pre-run hashing
+  can warm filesystem caches and affect performance.
+- **Verification:** 94 Python/MySQL tests passed; additional targeted tests
+  checked successful and failed result persistence, actual PNG output, selected
+  cleanup and separate-session visibility. A full SF3 run remains in progress.
 
 ## D01: Academic scope and claims
 

@@ -546,6 +546,16 @@ audit failure, interrupted runs, selection, and output shapes. If the TPC
 comparison tool and reference results are available under their terms, execute
 SF5 comparison and document differences and query adaptations.
 
+**Preliminary SF3 run:** `tpcdi_sf3_165e8a09c43442b28ca0f5ebe072744d`
+completed all three loads and produced four PCRs and separate-session
+visibility records. Independent MySQL queries confirmed 24 validation rows
+for each phase and 1,282,768, 1,788 and 1,788 market rows by batch. Elapsed
+times were 459.470, 108.724 and 120.451 seconds, with derived value 330 and
+maximum measured visibility gap 215.084 seconds. These are preliminary:
+SF10 generation overlapped the historical load, implementation edits occurred
+after the run started, input and implementation fingerprints were not yet
+captured, and the official audit was unavailable. The phase gate remains open.
+
 ### Phase 7: experiments and handoff
 
 Read the completed implementation, instructions, result artifacts and report
@@ -554,6 +564,17 @@ actual outcomes and environment details. Resolve failures where possible and
 record unresolved limitations instead of inventing results. Update the report
 with verified observations, methods, plots, threats to validity, references,
 and limitations. Update README, setup and roadmap to match actual behavior.
+
+**Starting plan:** preserve the preliminary SF3 record and both failed SF4/SF5
+preflight records. With stable implementation files, run SF3, SF6 and SF10
+sequentially in one invocation, capturing input and implementation hashes,
+phase evidence, package and database versions, per-scale failures and two
+charts. The host remains shared and no official audit is available; label
+results accordingly. Do not retry SF4/SF5 by moving, replacing or deleting
+their retained data. Afterward independently check PCRs, market/source counts
+and output files, update the report and instructions with observed outcomes,
+and record any unresolved failures. Clean-environment reproduction and SF5
+qualification remain open until actually performed.
 
 **Gate:** all five SFs have honestly recorded outcomes; another team member
 follows clean-environment instructions to reproduce the default SF3 workflow;

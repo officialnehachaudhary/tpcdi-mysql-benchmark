@@ -2,23 +2,67 @@
 
 import csv
 import hashlib
+import importlib.metadata
 import json
 import math
+import os
 import platform
 import re
+import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from scripts.generate_data import ROOT, select_scale_factors
+from scripts.generate_data import ROOT, select_scale_factors, validate_dataset
 from scripts.load_data import load_scale
 from scripts.mysql_runner import execute_sql
 
 
 RESULTS = ROOT / "results"
 RUN_NAME = re.compile(r"run_[0-9a-f]{32}")
+
+
+def fingerprint_file(path):
+    before = path.stat()
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    after = path.stat()
+    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        raise RuntimeError(f"file changed while hashing: {path}")
+    return {"size_bytes": after.st_size, "sha256": digest.hexdigest()}
+
+
+def input_inventory(directory):
+    inventory = {}
+    if directory.is_symlink() or (
+        getattr(os.lstat(directory), "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    ):
+        raise ValueError(f"source dataset must not be a link: {directory}")
+    for path in sorted(directory.rglob("*")):
+        if path.is_symlink() or (
+            getattr(os.lstat(path), "st_file_attributes", 0)
+            & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        ):
+            raise ValueError(f"source data must not contain symbolic links: {path}")
+        if not path.is_file():
+            continue
+        inventory[str(path.relative_to(directory))] = fingerprint_file(path)
+    return inventory
+
+
+def implementation_inventory():
+    files = sorted((ROOT / "scripts").glob("*.py")) + sorted((ROOT / "sql").glob("*.sql"))
+    files.extend(sorted((ROOT / "scripts").glob("*.sh")))
+    files.extend(ROOT / name for name in ("compose.yaml", "requirements.txt"))
+    generator = ROOT / "tools" / "DIGen" / "DIGen.jar"
+    if generator.is_file():
+        files.append(generator)
+    return {str(path.relative_to(ROOT)): fingerprint_file(path) for path in files}
 
 
 def source_counts(report):
@@ -76,13 +120,29 @@ def version(command):
 
 
 def write_summary(directory, records):
-    fields = ("sf", "status", "database", "phase", "audit", "derived_rps", "error")
+    fields = (
+        "sf", "status", "database", "phase", "audit",
+        "historical_rows", "incremental_1_rows", "incremental_2_rows",
+        "historical_seconds", "incremental_1_seconds", "incremental_2_seconds",
+        "historical_rps", "incremental_1_rps", "incremental_2_rps",
+        "derived_rps", "incremental_over_3600_seconds",
+        "visibility_max_gap_seconds", "visibility_over_300_seconds", "error",
+    )
     with (directory / "summary.csv").open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
         for record in records:
             row = {field: record.get(field, "") for field in fields}
-            row["derived_rps"] = record.get("metrics", {}).get("derived_rps", "")
+            measured = record.get("metrics", {})
+            counts = record.get("source_counts", {})
+            for index, name in enumerate(("historical", "incremental_1", "incremental_2")):
+                row[f"{name}_rows"] = counts.get(index + 1, counts.get(str(index + 1), ""))
+                for values, suffix in (("elapsed_seconds", "seconds"),
+                                       ("throughput_rows_per_second", "rps")):
+                    values_list = measured.get(values, [])
+                    row[f"{name}_{suffix}"] = values_list[index] if len(values_list) > index else ""
+            for field in ("derived_rps", "incremental_over_3600_seconds", "visibility_over_300_seconds"):
+                row[field] = measured.get(field, "")
             writer.writerow(row)
     completed = [record for record in records if "metrics" in record]
     if completed:
@@ -98,23 +158,49 @@ def write_summary(directory, records):
         figure.tight_layout()
         figure.savefig(directory / "derived_rps.png")
         pyplot.close(figure)
+        timed = [record for record in completed if len(record["metrics"].get("elapsed_seconds", [])) == 3]
+        if timed:
+            figure, axis = pyplot.subplots()
+            width = 0.25
+            for index, name in enumerate(("Historical", "Incremental 1", "Incremental 2")):
+                positions = [position + index * width for position in range(len(timed))]
+                axis.bar(positions, [record["metrics"]["elapsed_seconds"][index] for record in timed],
+                         width, label=name)
+            axis.set_xticks([position + width for position in range(len(timed))],
+                            [f"SF{record['sf']}" for record in timed])
+            axis.set_ylabel("Elapsed seconds")
+            axis.set_title("Phase timings (unofficial)")
+            axis.legend()
+            figure.tight_layout()
+            figure.savefig(directory / "phase_elapsed.png")
+            pyplot.close(figure)
 
 
 def run(scales):
     import matplotlib  # Fail before running any load if plotting is unavailable.
 
-    if RESULTS.is_symlink() or (
-        RESULTS.exists() and getattr(RESULTS, "is_junction", lambda: False)()
-    ):
+    if RESULTS.is_symlink() or (RESULTS.exists() and (
+        getattr(os.lstat(RESULTS), "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    )):
         raise ValueError(f"results root must not be a symlink: {RESULTS}")
     RESULTS.mkdir(exist_ok=True)
+    container_id = version(["docker", "compose", "ps", "-q", "db"])
+    if not container_id or "\n" in container_id:
+        raise RuntimeError("expected one running Compose database container")
     metadata = {
         "kind": "tpcdi-academic-results-v1",
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "python": platform.python_version(),
+        "python_packages": sorted(
+            f"{distribution.metadata['Name']}=={distribution.version}"
+            for distribution in importlib.metadata.distributions()
+        ),
         "platform": platform.platform(),
         "docker": version(["docker", "--version"]),
         "compose": version(["docker", "compose", "version"]),
+        "mysql_image_id": version(["docker", "inspect", "--format", "{{.Image}}", container_id]),
+        "implementation_inventory": implementation_inventory(),
         "mysql_configuration": execute_sql(
             "SELECT VERSION(),@@sql_mode,@@time_zone,@@global.local_infile,"
             "@@global.innodb_flush_log_at_trx_commit,@@global.sync_binlog;"
@@ -125,6 +211,8 @@ def run(scales):
         "limitations": [
             "Audit inputs are loaded before the automated audit phase.",
             "Official audit and qualification have not been performed.",
+            "The host is not isolated; concurrent workloads may affect timings.",
+            "Pre-run input hashing can warm file-system caches.",
         ],
     }
     directory = RESULTS / f"run_{uuid4().hex}"
@@ -143,15 +231,23 @@ def run(scales):
 
         progress()
         try:
-            report_path = ROOT / "data" / "tpcdi" / f"sf{sf}" / "digen_report.txt"
+            dataset = ROOT / "data" / "tpcdi" / f"sf{sf}"
+            validate_dataset(dataset, sf)
+            report_path = dataset / "digen_report.txt"
             report_bytes = report_path.read_bytes()
             counts = source_counts(report_bytes.decode("utf-8"))
+            inventory = input_inventory(dataset)
             progress(source_counts=counts, digen_report_sha256=hashlib.sha256(report_bytes).hexdigest(),
-                     digen_report=report_bytes.decode("utf-8"))
+                     digen_report=report_bytes.decode("utf-8"), source_inventory=inventory)
             load_scale(sf, progress)
+            progress(phase="input_verification")
+            if input_inventory(dataset) != inventory:
+                raise RuntimeError("source files changed during the load")
+            if implementation_inventory() != metadata["implementation_inventory"]:
+                raise RuntimeError("implementation files changed during the load")
             measured = metrics(record["pcr"], counts)
             measured["visibility_over_300_seconds"] = record["visibility_max_gap_seconds"] > 300
-            progress(metrics=measured, status="completed")
+            progress(metrics=measured, phase="complete", status="completed")
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             progress(status="failed", error=str(exc))
             print(f"SF{sf}: benchmark failed: {exc}", file=sys.stderr)

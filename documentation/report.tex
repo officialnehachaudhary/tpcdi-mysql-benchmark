@@ -28,8 +28,8 @@ MySQL warehouse for the INFO-H-419 course.
 The planned implementation covers the initial historical batch and two
 incremental batches, with reproducible generation, loading, verification and
 experiments at scale factors 3, 4, 5, 6 and 10. The course requires a report
-and code with instructions for replication. [Update this scope to match the
-completed implementation.]
+and code with instructions for replication. The current evidence does not
+yet cover a completed experiment at every requested scale.
 
 \subsubsection{Evaluation questions}
 The evaluation will examine whether the transformations produce the expected
@@ -54,19 +54,21 @@ which have not.
 
 \section{Architecture and implementation}
 \subsection{Pipeline design}
-The planned design uses Python for orchestration and parsing and MySQL for
-relational staging and transformation. Each run is intended to use a fresh,
-uniquely named database, with source data kept separate from generated results.
-Existing generated data should be reused only after validation. The generation
+The design uses Python for orchestration and parsing and MySQL for relational
+staging and transformation. Each run uses a fresh, uniquely named database,
+with source data kept separate from generated results. Existing generated
+data is reused only after structural validation. The generation
 entry point currently checks the report, expected files and audit-file pairs;
 these structural checks are not a substitute for an audit.
 
 \subsubsection{Execution phases}
-The intended workflow validates or generates inputs, initializes the warehouse,
-loads the historical batch, applies the incremental batches in order, and
-records validation and audit evidence. A benchmark run should invoke the shared
-loading pipeline only once. [Replace with the tested commands, execution
-details and actual failure-handling behavior.]
+The orchestration validates or generates inputs, initializes a warehouse, loads
+the historical batch, and applies the incremental batches in order. Validation
+queries write phase completion records; a separate worker issues visibility
+queries during the incremental phases. The benchmark invokes the shared load
+once per scale and retains status, input report, database identity and timing
+evidence. Failures are recorded instead of converted to missing or zero
+measurements. End-to-end execution of the orchestration remains under test.
 
 \subsection{Dimensional transformations}
 History-tracking dimensions retain natural keys while assigning surrogate keys
@@ -79,8 +81,12 @@ to accounts and company changes to securities.
 Fact loading requires surrogate-key lookups at the appropriate time and
 specification-defined derivations. Examples include cash balances, holdings,
 watch events and market-history measures. Invalid data must be handled using
-the messages and rules specified for the relevant transformation. [Describe
-the completed implementation, actual edge cases and deviations.]
+the messages and rules specified for the relevant transformation. The
+implementation checks ambiguous or missing temporal keys, preserves repeated
+same-day watch actions, computes cash balances cumulatively across account
+versions, and calculates rolling market extrema and derived measures. A
+zero earnings denominator yields a null price-to-earnings ratio with a
+nonstandard diagnostic; this interpretation is not yet qualified.
 
 \section{Correctness and verification}
 \subsection{Testing and audit}
@@ -128,9 +134,10 @@ corrected; its incomplete output was retained and will not be overwritten.
 
 \subsubsection{Qualification-oriented checks}
 TPC-DI specifies SF5 for its qualification environment and provides for
-comparison against expected results. [State whether the reference tool and
-data were available, what was executed, and the observed outcome. Do not
-describe an unexecuted check as passed.]
+comparison against expected results. The reference comparison tool and
+expected output were not available locally and no qualification comparison
+was performed. An attempted SF5 generation produced a writer exception; its
+output is retained and marked untrusted.
 
 \section{Experimental methodology}
 \subsection{Environment and workload}
@@ -138,7 +145,10 @@ The intended experiment uses scale factors 3, 4, 5, 6 and 10, with one or more
 fresh runs per scale factor. The supplied infrastructure uses MySQL 8.4 and
 Java 8 containers. Experiment records should capture the actual operating
 system, Python, MySQL configuration, generator report, run count and input
-provenance. [Add the tested hardware and completed run records.]
+provenance. SF3, SF6 and SF10 inputs passed structural preflight; SF4 is
+incomplete and SF5 is untrusted. Structural preflight does not certify input
+contents. The SF10 generator reported 15,980,433 historical source records
+and 67,451 and 67,381 records for the two incremental batches.
 
 \subsubsection{Timing and metrics}
 Phase completion records and generator-reported input row counts support the
@@ -149,14 +159,18 @@ $R_H,R_{I1},R_{I2}$, throughput is $T_H=R_H/E_H$ and
 $T_{Ii}=R_{Ii}/\max(E_{Ii},1800)$. The derived value is
 $\mathrm{trunc}(\sqrt{T_H\min(T_{I1},T_{I2})})$. Increments exceeding
 3600 seconds and visibility gaps exceeding 300 seconds must be flagged.
-These calculations do not make a measurement an official result. [Add
-actual phase timestamps and observed timings after end-to-end verification.]
+These calculations do not make a measurement an official result. Completed
+measurements must be taken from retained per-run evidence, not inferred from
+source counts.
 
 \section{Results and discussion}
 \subsection{Correctness and performance results}
-[Insert verified per-scale-factor audit outcomes, source counts, elapsed times,
-throughputs, CSV result tables and PNG charts. Identify failed, missing and
-incomplete runs explicitly.]
+The source-reconciliation results above provide evidence for selected
+transformations at SF3, not an audit result. SF4 and SF5 failed preflight;
+no throughput is assigned to either. SF6 and SF10 have structurally complete
+input, but completed end-to-end timings have not yet been established in this
+report. The current SF3 end-to-end attempt overlaps another generator on the
+shared host, so it cannot be interpreted as an isolated performance result.
 
 \subsubsection{Threats to validity}
 The official audit and qualification comparison are unavailable, so source
@@ -168,7 +182,10 @@ current earnings-availability interpretation requires comparison with the
 qualification data. Customer gender and tier handling also need comparison.
 Shared-host contention, cache state, storage settings and a small number of
 runs can materially change timing. Missing measurements must not be reported
-as zeros or used to infer scaling.
+as zeros or used to infer scaling. Later orchestration versions fingerprint
+inputs before and after the load, but reading all inputs before timing can
+warm filesystem caches. The initial SF3 attempt predates input and code
+fingerprinting and overlapped SF10 generation.
 
 \section{Conclusion}
 \subsection{Findings and limitations}
@@ -185,11 +202,21 @@ then repeat scale experiments on a controlled system and report variation.
 
 \section{Reproduction and references}
 \subsection{Reproduction}
-[Provide tested prerequisites, toolkit acquisition and license steps, exact
-commands, input/output locations, configuration and safe result cleanup.]
+Install Python 3.10 or later and Docker Compose, obtain the TPC-DI 1.1.0
+generator under its license, and place the toolkit at the location documented
+in the README. Create a Python virtual environment and install the pinned
+requirements. Start the Compose database and run
+\verb|python -m scripts.run_main| for the default SF3 workflow. Use
+\verb|--sf 3 6| for a selection or \verb|--all| for all requested scales.
+Inputs are retained under the data directory; result JSON, CSV and PNG files
+are written under the results directory, and databases are retained separately.
+The cleanup command previews its scope and requires \verb|--yes| to delete
+managed result files; it does not remove source data or databases. The full
+workflow still requires independent clean-environment reproduction.
 
 \subsubsection{Sources and artifacts}
 Primary sources are the TPC-DI v1.1.0 specification and the project course
-instructions. [Add full bibliographic references, implementation versions,
-artifact locations and any other sources actually used.]
+instructions. The project plan and decision log record the implementation
+decisions and verification evidence. The specification is published by the
+Transaction Processing Performance Council at \url{https://www.tpc.org/tpcdi/}.
 \end{document}
