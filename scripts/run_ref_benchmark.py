@@ -202,6 +202,12 @@ def _patch_reference_repo(staged_dir: Path) -> str:
         # into stringified epoch nanoseconds; drop redundant str dtype entries.
         for col in ("T_DTS", "TH_DTS", "CT_DTS", "DM_DATE", "W_DTS"):
             out = re.sub(rf'"{col}":\s*"str",\s*', "", out)
+        # pandas 2.2 compat: NULL SPrating produces float NaN in str.startswith(),
+        # causing unary ~ to raise TypeError on SF12; line below resets invalid rows to pd.NA.
+        out = out.replace(
+            'dimCompany["isLowGrade"] = ~df_cmp["SPrating"].str.startswith(("A", "BBB"))',
+            'dimCompany["isLowGrade"] = ~df_cmp["SPrating"].fillna("").str.startswith(("A", "BBB"))',
+        )
         # Bug fix in reference load_financial(): mirror load_security()'s deduplication
         # when one FINWIRE file matches multiple SCD2 versions of a company.
         out = out.replace(
@@ -275,6 +281,71 @@ def _patch_reference_repo(staged_dir: Path) -> str:
         out = out.replace(
             'prospect_df = pd.read_sql_table("prospect", con=engine)',
             'prospect_df = pd.read_sql_query("SELECT * FROM Prospect", con=engine)',
+        )
+        # Portability fix for apostrophes in customer/address strings (e.g., SF24 "O'HEARN").
+        # Leaves reference address2 = address1.upper() bug untouched.
+        out = out.replace(
+            "        query = f\"\"\"SELECT AgencyID, CreditRating, NetWorth, MarketingNameplate FROM Prospect\n"
+            "        WHERE UPPER(FirstName) = '{first_name}' AND UPPER(LastName) = '{last_name}'\"\"\"\n"
+            "        if pd.isna(row[\"AddressLine1\"]):\n"
+            "            query += \" AND AddressLine1 IS NULL\"\n"
+            "        else:\n"
+            "            query += f\" AND UPPER(AddressLine1) = '{address1}'\"\n"
+            "        if pd.isna(row[\"AddressLine2\"]):\n"
+            "            query += \" AND AddressLine2 IS NULL\"\n"
+            "        else:\n"
+            "            query += f\" AND UPPER(AddressLine2) = '{address2}'\"\n"
+            "        if pd.isna(row[\"PostalCode\"]):\n"
+            "            query += \" AND PostalCode IS NULL;\"\n"
+            "        else:\n"
+            "            query += f\" AND UPPER(PostalCode) = '{postcode}';\"",
+            "        _fn_q = first_name.replace(\"'\", \"''\")\n"
+            "        _ln_q = last_name.replace(\"'\", \"''\")\n"
+            "        _a1_q = address1.replace(\"'\", \"''\") if not pd.isna(address1) else address1\n"
+            "        _a2_q = address2.replace(\"'\", \"''\") if not pd.isna(address2) else address2\n"
+            "        _pc_q = postcode.replace(\"'\", \"''\") if not pd.isna(postcode) else postcode\n"
+            "        query = f\"\"\"SELECT AgencyID, CreditRating, NetWorth, MarketingNameplate FROM Prospect\n"
+            "        WHERE UPPER(FirstName) = '{_fn_q}' AND UPPER(LastName) = '{_ln_q}'\"\"\"\n"
+            "        if pd.isna(row[\"AddressLine1\"]):\n"
+            "            query += \" AND AddressLine1 IS NULL\"\n"
+            "        else:\n"
+            "            query += f\" AND UPPER(AddressLine1) = '{_a1_q}'\"\n"
+            "        if pd.isna(row[\"AddressLine2\"]):\n"
+            "            query += \" AND AddressLine2 IS NULL\"\n"
+            "        else:\n"
+            "            query += f\" AND UPPER(AddressLine2) = '{_a2_q}'\"\n"
+            "        if pd.isna(row[\"PostalCode\"]):\n"
+            "            query += \" AND PostalCode IS NULL;\"\n"
+            "        else:\n"
+            "            query += f\" AND UPPER(PostalCode) = '{_pc_q}';\"",
+        )
+        # DIGen 1.1.0 SF6 emits phantom WatchHistory symbols absent from FINWIRE (GNE..GNN),
+        # causing NaN SK_SecurityID to be interpolated as SQL identifier `nan`.
+        out = out.replace(
+            "    def update_or_insert(row):\n"
+            "        with engine.connect() as connection:\n",
+            "    def update_or_insert(row):\n"
+            "        if pd.isna(row[\"SK_SecurityID\"]) or pd.isna(row[\"SK_CustomerID\"]):\n"
+            "            print(f\"WARNING|FactWatches|skipped_missing_sk|C_ID={row['W_C_ID']}|SYMB={row['W_S_SYMB']}\", flush=True)\n"
+            "            return\n"
+            "        with engine.connect() as connection:\n",
+            1,
+        )
+        # Copy-paste crash fix in reference incremental.py: invalid_dobs block referenced
+        # invalid_tiers (whose CustomerID column was already dropped), crashing SF12/SF24 B3.
+        out = out.replace(
+            '        invalid_dobs["MessageData"] = (\n'
+            '            "C_ID = "\n'
+            '            + invalid_tiers["CustomerID"].astype(str)\n'
+            '            + ", C_DOB = "\n'
+            '            + invalid_tiers["DOB"].astype(str)\n'
+            '        )',
+            '        invalid_dobs["MessageData"] = (\n'
+            '            "C_ID = "\n'
+            '            + invalid_dobs["CustomerID"].astype(str)\n'
+            '            + ", C_DOB = "\n'
+            '            + invalid_dobs["DOB"].astype(str)\n'
+            '        )',
         )
         # Ensure thread exceptions propagate as a nonzero exit code instead of silently exiting 0.
         out = out.replace(
@@ -408,17 +479,20 @@ def _run_phase_subprocess(
             for line in proc.stdout:
                 log_file.write(line)
                 log_file.flush()
+                stripped = line.strip()
                 if "Exception in thread" in line or "Traceback (most recent call last)" in line:
                     saw_traceback = True
-                m = TIMING_RE.match(line.strip())
+                m = TIMING_RE.match(stripped)
                 if m:
                     step_timings.append({
                         "phase": m.group(1),
                         "step": m.group(2),
                         "seconds": float(m.group(3)),
                     })
-                elif REF_PRINT_TIME_RE.match(line.strip()):
-                    m2 = REF_PRINT_TIME_RE.match(line.strip())
+                elif stripped.startswith("WARNING|"):
+                    print(f"    [{module}] {stripped}", flush=True)
+                elif REF_PRINT_TIME_RE.match(stripped):
+                    m2 = REF_PRINT_TIME_RE.match(stripped)
                     assert m2 is not None
                     print(f"    [{module}] {m2.group(1)}: {float(m2.group(2)):.2f}s", flush=True)
                 if deadline is not None and time.monotonic() > deadline:

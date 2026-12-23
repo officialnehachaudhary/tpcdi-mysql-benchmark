@@ -102,6 +102,54 @@ def _apply_vis_fields(rec: dict, vis: dict | None) -> None:
     rec["visibility_errors"] = "; ".join(vis["errors"])
 
 
+def _load_summary_csv(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    with path.open("r", encoding="utf-8", newline="") as f:
+        rows = []
+        for row in csv.DictReader(f):
+            if row.get("sf"):
+                row["sf"] = int(row["sf"])
+            rows.append(row)
+        return rows
+
+
+def _parse_reuse_db_map(entries: list[str] | None) -> dict[int, str]:
+    out: dict[int, str] = {}
+    for item in entries or ():
+        if "=" not in item:
+            raise ValueError(f"Expected SF=DBNAME for --reuse-baseline-db, got {item!r}")
+        sf_s, db_name = item.split("=", 1)
+        sf = int(sf_s)
+        if sf not in SCALE_FACTORS or not db_name.strip():
+            raise ValueError(f"Invalid --reuse-baseline-db entry: {item!r}")
+        out[sf] = db_name.strip()
+    return out
+
+
+def _prepare_reused_baseline_db(config: MySQLConfig, db_name: str) -> None:
+    """Verify a reused baseline DB contains clean Batch 1 data only, and drop stale visibility rows."""
+    from scripts.benchmark_env import connect_mysql
+    conn = connect_mysql(config, database=db_name, retries=5, delay=1.0)
+    try:
+        cur = conn.cursor()
+        for tbl in (
+            "DimCustomer", "DimAccount", "DimTrade",
+            "FactCashBalances", "FactHoldings", "FactWatches", "FactMarketHistory",
+        ):
+            cur.execute(f"SELECT COUNT(*) FROM `{tbl}` WHERE BatchID >= 2")
+            cnt = int(cur.fetchone()[0])
+            if cnt > 0:
+                raise RuntimeError(
+                    f"Cannot reuse {db_name}: table {tbl} already contains {cnt} Batch>=2 rows"
+                )
+        cur.execute("DELETE FROM DImessages WHERE MessageType IN ('Visibility_1', 'Visibility_2')")
+        conn.commit()
+        cur.close()
+    finally:
+        conn.close()
+
+
 def _run_optimized_subprocess(
     sf: int,
     db_name: str,
@@ -109,8 +157,11 @@ def _run_optimized_subprocess(
     log_path: Path,
     timeout_sec: int,
     visibility_worker: VisibilityWorker | None = None,
+    skip_missing_watch_symbols: bool = True,
 ) -> dict:
     cmd = [sys.executable, "-u", "-m", "scripts.optimized_tpcdi", "--sf", str(sf), "--database", db_name]
+    if skip_missing_watch_symbols:
+        cmd.append("--skip-missing-watch-symbols")
     env = os.environ.copy()
     env.update({
         "MYSQL_HOST": config.host,
@@ -158,6 +209,8 @@ def _run_optimized_subprocess(
                         "step": m.group(2),
                         "seconds": float(m.group(3)),
                     })
+                elif stripped.startswith("WARNING|"):
+                    print(f"    [OPT] {stripped}", flush=True)
                 elif stripped.startswith("OPT_DONE|"):
                     for token in stripped.split("|")[1:]:
                         if "=" in token:
@@ -421,7 +474,16 @@ def _generate_charts(run_dir: Path, comp_rows: list[dict], sust_rows: list[dict]
         plt.close(fig)
 
 
-def _run_baseline_suite(args, config: MySQLConfig, out_dir: Path, params: SustainabilityParams, comp_cb) -> list[dict]:
+def _run_baseline_suite(
+    args,
+    config: MySQLConfig,
+    out_dir: Path,
+    params: SustainabilityParams,
+    comp_cb,
+    target_sfs: list[int],
+    initial_records: list[dict] | None = None,
+    reuse_db_map: dict[int, str] | None = None,
+) -> list[dict]:
     out_dir.mkdir(parents=True, exist_ok=True)
     logs_dir = out_dir / "logs"
     logs_dir.mkdir(exist_ok=True)
@@ -430,11 +492,12 @@ def _run_baseline_suite(args, config: MySQLConfig, out_dir: Path, params: Sustai
     (out_dir / "portability.diff").write_text(diff_text, encoding="utf-8")
 
     summary_csv = out_dir / "baseline_summary.csv"
-    records: list[dict] = []
-    for sf in args.sf:
+    by_sf: dict[int, dict] = {r["sf"]: r for r in (initial_records or [])}
+    reuse_map = reuse_db_map or {}
+    for sf in target_sfs:
         print(f"\n[BASELINE] ========== SF{sf} ==========", flush=True)
         rec: dict = {"sf": sf, "pipeline": "ref_baseline", "status": "in_progress", "database": ""}
-        records.append(rec)
+        by_sf[sf] = rec
         try:
             dataset_dir = DATA_ROOT / f"sf{sf}"
             validate_dataset(dataset_dir, sf)
@@ -450,8 +513,24 @@ def _run_baseline_suite(args, config: MySQLConfig, out_dir: Path, params: Sustai
                 print(f"    MySQL ready in {restart_sec:.2f}s", flush=True)
             rec["mysql_restart_seconds"] = round(restart_sec, 3)
 
-            db_name = f"tpcdi_ref_sf{sf}_{uuid4().hex[:8]}"
-            create_empty_database(config, db_name)
+            reused_db = reuse_map.get(sf)
+            if reused_db:
+                _prepare_reused_baseline_db(config, reused_db)
+                db_name = reused_db
+                print(
+                    f"[BASELINE] SF{sf}: reusing clean Batch-1 DB {db_name} "
+                    f"(skipping scripts.historical; clearing stale visibility rows)",
+                    flush=True,
+                )
+                phases = (("incremental", "scripts.incremental"), ("audit_load", "scripts.audit"))
+            else:
+                db_name = f"tpcdi_ref_sf{sf}_{uuid4().hex[:8]}"
+                create_empty_database(config, db_name)
+                phases = (
+                    ("historical", "scripts.historical"),
+                    ("incremental", "scripts.incremental"),
+                    ("audit_load", "scripts.audit"),
+                )
             rec["database"] = db_name
             sub_env = os.environ.copy()
             sub_env.update({
@@ -472,11 +551,7 @@ def _run_baseline_suite(args, config: MySQLConfig, out_dir: Path, params: Sustai
             all_steps: list[dict] = []
             phase_results: dict[str, dict] = {}
             vis_summary = None
-            for phase_name, module_name in (
-                ("historical", "scripts.historical"),
-                ("incremental", "scripts.incremental"),
-                ("audit_load", "scripts.audit"),
-            ):
+            for phase_name, module_name in phases:
                 vis_worker = None
                 if phase_name == "incremental" and not args.no_visibility:
                     vis_worker = VisibilityWorker(
@@ -511,10 +586,8 @@ def _run_baseline_suite(args, config: MySQLConfig, out_dir: Path, params: Sustai
             pwr_after = snapshot_host_power()
 
             _write_steps_csv(out_dir / f"baseline_sf{sf}.csv", all_steps)
-            hist_s = phase_results["historical"]["elapsed_seconds"]
             inc_s = phase_results["incremental"]["elapsed_seconds"]
             audit_s = phase_results["audit_load"]["elapsed_seconds"]
-            total_s = hist_s + inc_s + audit_s
             inc1_s = next(
                 (s["seconds"] for s in all_steps if s["phase"] == "incremental_b2" and s["step"] == "phase_total"),
                 "",
@@ -523,17 +596,25 @@ def _run_baseline_suite(args, config: MySQLConfig, out_dir: Path, params: Sustai
                 (s["seconds"] for s in all_steps if s["phase"] == "incremental_b3" and s["step"] == "phase_total"),
                 "",
             )
-            rec["historical_seconds"] = round(hist_s, 4)
             rec["incremental_seconds"] = round(inc_s, 4)
             rec["incremental_1_seconds"] = round(inc1_s, 4) if isinstance(inc1_s, float) else ""
             rec["incremental_2_seconds"] = round(inc2_s, 4) if isinstance(inc2_s, float) else ""
             rec["audit_load_seconds"] = round(audit_s, 4)
-            rec["total_load_seconds"] = round(total_s, 4)
-            if isinstance(inc1_s, float) and isinstance(inc2_s, float) and hist_s > 0:
-                t_h = counts[1] / hist_s
-                t_i1 = counts[2] / max(inc1_s, 1800.0)
-                t_i2 = counts[3] / max(inc2_s, 1800.0)
-                rec["derived_rps"] = math.trunc(math.sqrt(t_h * min(t_i1, t_i2)))
+            if "historical" in phase_results:
+                hist_s = phase_results["historical"]["elapsed_seconds"]
+                total_s = hist_s + inc_s + audit_s
+                rec["historical_seconds"] = round(hist_s, 4)
+                rec["total_load_seconds"] = round(total_s, 4)
+                if isinstance(inc1_s, float) and isinstance(inc2_s, float) and hist_s > 0:
+                    t_h = counts[1] / hist_s
+                    t_i1 = counts[2] / max(inc1_s, 1800.0)
+                    t_i2 = counts[3] / max(inc2_s, 1800.0)
+                    rec["derived_rps"] = math.trunc(math.sqrt(t_h * min(t_i1, t_i2)))
+            else:
+                total_s = inc_s + audit_s
+                rec["historical_seconds"] = ""
+                rec["total_load_seconds"] = ""
+                rec["error"] = f"reused_batch1_db={db_name}"
 
             rec["peak_python_rss_mb"] = max(r["resources"]["peak_python_rss_mb"] for r in phase_results.values())
             rec["peak_mysqld_rss_mb"] = max(r["resources"]["peak_mysqld_rss_mb"] for r in phase_results.values())
@@ -545,8 +626,9 @@ def _run_baseline_suite(args, config: MySQLConfig, out_dir: Path, params: Sustai
             py_cpu_s = sum(r["resources"].get("python_cpu_seconds", 0.0) for r in phase_results.values())
             my_cpu_s = sum(r["resources"].get("mysqld_cpu_seconds", 0.0) for r in phase_results.values())
             ram_gib_s = sum(r["resources"].get("ram_gib_seconds", 0.0) for r in phase_results.values())
+            sust_rows = total_rows if "historical" in phase_results else (counts[2] + counts[3])
             sust = compute_sustainability_metrics(
-                wall_seconds=total_s, total_rows=total_rows,
+                wall_seconds=total_s, total_rows=sust_rows,
                 python_cpu_seconds=py_cpu_s, mysqld_cpu_seconds=my_cpu_s,
                 ram_gib_seconds=ram_gib_s,
                 mysql_io_delta=diff_mysql_status(io_before, io_after),
@@ -587,23 +669,31 @@ def _run_baseline_suite(args, config: MySQLConfig, out_dir: Path, params: Sustai
             rec["error"] = str(exc)
             print(f"[BASELINE ERROR] SF{sf}: {exc}", file=sys.stderr, flush=True)
         finally:
-            _write_summary_csv(summary_csv, records)
-            comp_cb(records, None)
-    return records
+            ordered = [by_sf[k] for k in sorted(by_sf)]
+            _write_summary_csv(summary_csv, ordered)
+            comp_cb(ordered, None)
+    return [by_sf[k] for k in sorted(by_sf)]
 
 
 def _run_optimized_suite(
-    args, config: MySQLConfig, out_dir: Path, base_records: list[dict], params: SustainabilityParams, comp_cb
+    args,
+    config: MySQLConfig,
+    out_dir: Path,
+    base_records: list[dict],
+    params: SustainabilityParams,
+    comp_cb,
+    target_sfs: list[int],
+    initial_records: list[dict] | None = None,
 ) -> list[dict]:
     out_dir.mkdir(parents=True, exist_ok=True)
     logs_dir = out_dir / "logs"
     logs_dir.mkdir(exist_ok=True)
     summary_csv = out_dir / "optimized_summary.csv"
-    records: list[dict] = []
-    for sf in args.sf:
+    by_sf: dict[int, dict] = {r["sf"]: r for r in (initial_records or [])}
+    for sf in target_sfs:
         print(f"\n[OPTIMIZED] ========== SF{sf} ==========", flush=True)
         rec: dict = {"sf": sf, "pipeline": "optimized", "status": "in_progress", "database": ""}
-        records.append(rec)
+        by_sf[sf] = rec
         try:
             dataset_dir = DATA_ROOT / f"sf{sf}"
             validate_dataset(dataset_dir, sf)
@@ -634,6 +724,7 @@ def _run_optimized_suite(
             res = _run_optimized_subprocess(
                 sf, db_name, config, logs_dir / f"sf{sf}_optimized.log",
                 args.opt_timeout_sec, visibility_worker=vis_worker,
+                skip_missing_watch_symbols=not args.strict_watch_symbols,
             )
             io_after = snapshot_mysql_status(config)
             pwr_after = snapshot_host_power()
@@ -723,9 +814,10 @@ def _run_optimized_suite(
             rec["error"] = str(exc)
             print(f"[OPTIMIZED ERROR] SF{sf}: {exc}", file=sys.stderr, flush=True)
         finally:
-            _write_summary_csv(summary_csv, records)
-            comp_cb(base_records, records)
-    return records
+            ordered = [by_sf[k] for k in sorted(by_sf)]
+            _write_summary_csv(summary_csv, ordered)
+            comp_cb(base_records, ordered)
+    return [by_sf[k] for k in sorted(by_sf)]
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -733,6 +825,30 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--sf", type=int, nargs="+", choices=SCALE_FACTORS, default=list(SCALE_FACTORS),
         help="scale factors to run (default: 3 6 12 24)",
+    )
+    parser.add_argument(
+        "--baseline-sf", type=int, nargs="+", choices=SCALE_FACTORS, default=None,
+        help="override scale factors for baseline only (defaults to --sf, or failed/missing with --only-failed)",
+    )
+    parser.add_argument(
+        "--opt-sf", type=int, nargs="+", choices=SCALE_FACTORS, default=None,
+        help="override scale factors for optimized only (defaults to --sf, or failed/missing with --only-failed)",
+    )
+    parser.add_argument(
+        "--resume-from", type=Path, default=None,
+        help="copy completed rows from a prior results dir into the new run dir (prior dir stays untouched)",
+    )
+    parser.add_argument(
+        "--only-failed", action="store_true",
+        help="with --resume-from, rerun only scale factors whose prior status != completed",
+    )
+    parser.add_argument(
+        "--reuse-baseline-db", action="append", default=None, metavar="SF=DBNAME",
+        help="reuse a verified Batch-1-only baseline DB (skip scripts.historical; repeatable)",
+    )
+    parser.add_argument(
+        "--strict-watch-symbols", action="store_true",
+        help="fail instead of skipping DIGen phantom WatchHistory symbols absent from FINWIRE (e.g., SF6)",
     )
     parser.add_argument(
         "--buffer-pool-gb", type=float, default=DEFAULT_BUFFER_POOL_GIB,
@@ -821,6 +937,42 @@ def main(argv: list[str] | None = None) -> int:
 
     base_records: list[dict] = []
     opt_records: list[dict] = []
+    reuse_db_map = _parse_reuse_db_map(args.reuse_baseline_db)
+    if args.resume_from is not None:
+        base_records = [
+            r for r in _load_summary_csv(args.resume_from / "baseline" / "baseline_summary.csv")
+            if r.get("status") == "completed"
+        ]
+        opt_records = [
+            r for r in _load_summary_csv(args.resume_from / "optimized" / "optimized_summary.csv")
+            if r.get("status") == "completed"
+        ]
+        print(
+            f"Resumed completed:  baseline={[r['sf'] for r in base_records]}, "
+            f"optimized={[r['sf'] for r in opt_records]} (from {args.resume_from})",
+            flush=True,
+        )
+    base_done = {r["sf"] for r in base_records}
+    opt_done = {r["sf"] for r in opt_records}
+    baseline_sfs = (
+        args.baseline_sf if args.baseline_sf is not None
+        else ([sf for sf in args.sf if sf not in base_done] if args.only_failed else list(args.sf))
+    )
+    opt_sfs = (
+        args.opt_sf if args.opt_sf is not None
+        else ([sf for sf in args.sf if sf not in opt_done] if args.only_failed else list(args.sf))
+    )
+    if args.skip_baseline:
+        baseline_sfs = []
+    if args.skip_optimized:
+        opt_sfs = []
+    print(f"Target baseline SFs: {baseline_sfs} (reuse DBs: {reuse_db_map or 'none'})", flush=True)
+    print(f"Target opt SFs:      {opt_sfs}", flush=True)
+    manifest["baseline_target_sfs"] = baseline_sfs
+    manifest["optimized_target_sfs"] = opt_sfs
+    manifest["resume_from"] = str(args.resume_from) if args.resume_from else None
+    manifest["reuse_baseline_db"] = {str(k): v for k, v in reuse_db_map.items()}
+    manifest["skip_missing_watch_symbols"] = not args.strict_watch_symbols
 
     def update_outputs(b_list, o_list):
         b = b_list if b_list is not None else base_records
@@ -844,10 +996,22 @@ def main(argv: list[str] | None = None) -> int:
             manifest["mysql_vars_active"] = query_server_metadata(config)
             (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, default=str) + "\n", encoding="utf-8")
 
-            if not args.skip_baseline:
-                base_records = _run_baseline_suite(args, config, run_dir / "baseline", params, update_outputs)
-            if not args.skip_optimized:
-                opt_records = _run_optimized_suite(args, config, run_dir / "optimized", base_records, params, update_outputs)
+            if baseline_sfs:
+                base_records = _run_baseline_suite(
+                    args, config, run_dir / "baseline", params, update_outputs,
+                    target_sfs=baseline_sfs, initial_records=base_records, reuse_db_map=reuse_db_map,
+                )
+            elif base_records:
+                (run_dir / "baseline").mkdir(parents=True, exist_ok=True)
+                _write_summary_csv(run_dir / "baseline" / "baseline_summary.csv", base_records)
+            if opt_sfs:
+                opt_records = _run_optimized_suite(
+                    args, config, run_dir / "optimized", base_records, params, update_outputs,
+                    target_sfs=opt_sfs, initial_records=opt_records,
+                )
+            elif opt_records:
+                (run_dir / "optimized").mkdir(parents=True, exist_ok=True)
+                _write_summary_csv(run_dir / "optimized" / "optimized_summary.csv", opt_records)
             update_outputs(base_records, opt_records)
         finally:
             if not args.no_mysql_tuning and not args.keep_mysql_tuning:

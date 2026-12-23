@@ -14,13 +14,18 @@ MacBook running native Homebrew MySQL 26.7.0, datasets were generated at scale
 factors 3, 6, 12 and 24 (269\,MB to 2.3\,GB raw). A portability-patched
 reference baseline and an optimized bulk-loading pipeline were integrated into
 a unified overnight benchmark script mirroring the TPC-DS experimental setup.
-In verified SF3 runs, the optimized pipeline completed end-to-end in 38.84\,s
-under a shared 6\,GiB buffer pool with concurrent deadlock-free visibility
-queries (0 deadlocks, 0 retries) and passed \textbf{258/258} checks in the
-adapted \texttt{tpcdi\_audit.sql} script (versus 215/236 on the unmodified
-reference baseline, 707.58\,s in the earlier 14\,GiB smoke run). The full
-multi-scale SF3--SF24 overnight comparison remains pending execution; these
-results are therefore not an official TPC benchmark.
+Across the completed SF3--SF24 native MySQL sweep under a shared 6\,GiB buffer
+pool with concurrent deadlock-free visibility queries (0 deadlocks and 0 retries
+in every run), the optimized pipeline achieved \textbf{18.51$\times$--21.15$\times$}
+total speedup (26.88$\times$--27.66$\times$ historical,
+3.56$\times$--5.08$\times$ incremental), cutting SF24 total load time from
+7,492.67\,s (2\,h\,05\,m) to 354.22\,s (5\,m\,54\,s), while simultaneously
+improving correctness (\textbf{258/258} SF3 and \textbf{256/258} SF12/SF24 audit
+checks OK versus 229--238/258 on the unmodified reference baseline, which also
+carries a silent \$119.49M \verb|FactCashBalances| overwrite bug) and reducing
+modeled energy by 91.72\%--93.27\% on the unbroken SF3 and SF6 comparisons.
+SF6 is retained in the doubling series with its DIGen~1.1.0 \verb|WatchHistory|
+anomalies documented. These results are not an official TPC benchmark.
 \end{abstract}
 \tableofcontents
 
@@ -258,54 +263,83 @@ pairs so \verb|FactWatches| avoids both full scans and cartesian joins).
 
 \begin{table}[h]
 \centering
-\caption{Verified SF3 native MySQL runs and pending overnight SF6--SF24 sweep (unofficial).}
-\begin{tabular}{lrrrrr}
+\caption{Complete SF3--SF24 native MySQL comparison (\texttt{results/final\_complete\_sf3\_sf24/comparison\_complete.csv}; shared 6\,GiB pool, unofficial).}
+\begin{tabular}{lrrrrrrl}
 \hline
-Scale Factor & Baseline Hist (s) & Baseline Inc (s) & Optimized Hist (s) & Optimized Inc (s) & Speedup \\
+SF & Base Hist (s) & Base Inc (s) & Base Total (s) & Opt Hist (s) & Opt Inc (s) & Opt Total (s) & Speedup (Audit Base / Opt) \\
 \hline
-SF3 (verified)$^\dagger$ & 666.84 & 40.30 & 24.45 & 14.31 & 18.2$\times$ \\
-SF6 & [pending] & [pending] & [pending] & [pending] & [pending] \\
-SF12 & [pending] & [pending] & [pending] & [pending] & [pending] \\
-SF24 & [pending] & [pending] & [pending] & [pending] & [pending] \\
+SF3 & 643.80 & 46.71 & 691.04 & 23.32 & 13.12 & 36.52 & 18.92$\times$ (237 / \textbf{258}) \\
+SF6$^\ddagger$ & 1,406.83 & 107.49 & 1,514.85 & 52.30 & 29.51 & 81.85 & 18.51$\times$ (229 / 249) \\
+SF12$^\S$ & 3,059.20 & 207.03 & 3,266.80 & 113.81 & 50.56 & 164.42 & 19.87$\times$ (235 / \textbf{256}) \\
+SF24$^\S$ & 6,974.49 & 517.60 & 7,492.67 & 252.17 & 101.98 & 354.22 & 21.15$\times$ (238 / \textbf{256}) \\
 \hline
 \end{tabular}
 \end{table}
-$^\dagger$SF3 baseline total (707.58\,s, 14\,GiB smoke run without visibility
-worker) combines the historical smoke run (\verb|tpcdi_ref_sf3_5bb3aff2|,
-666.84\,s), patched \verb|incremental.py| (40.30\,s), and \verb|audit.py|
-(0.45\,s). Optimized SF3 ran via
-\verb|scripts/run_overnight_tpcdi.py --skip-baseline --sf 3 --visibility-interval 2|
-under the shared 6\,GiB pool with unlimited default timeouts
-(\verb|tpcdi_opt_sf3_10422590|, 38.84\,s total, 0.04\,s audit load, 1,431
-derived rps; down from 43.16\,s in pass~1, \verb|tpcdi_opt_sf3_40769598|, with
-0 numerical or alert mismatches across all 12 tables). Actual incremental ETL
-work excluding \verb|tpcdi_validation.sql| (3.23\,s B1, 6.28\,s B2, 5.45\,s B3
-while \verb|VisibilityWorker| scans concurrently) was 1.45\,s (B2) and 1.14\,s
-(B3); \verb|FactMarketHistory| incremental dropped from 2.17\,s / 1.54\,s to
-0.080\,s / 0.038\,s. Peak RSS was 381.8\,MB Python and 1,943.2\,MB \verb|mysqld|
-(vs 1,833.5\,MB and 6,972.0\,MB in baseline smoke); 7 concurrent visibility
-queries completed with 0 deadlocks and 0 retries (max gap 5.38\,s).
-Verified SF3 optimized sustainability metrics: 57.71\,CPU-s (79,351
-rows/CPU-s, $-21.6\%$ vs pass~1), 79.59\,GiB$\cdot$s RAM, 1,650.91\,MiB SSD
-written (377.99\,B/row), 571.85\,MiB redo written, and modeled 1.0599\,kJ
-(0.0412\,gCO$_2$e; baseline comparison pending overnight run).
+All runs used native Homebrew MySQL~26.7.0, the shared 6\,GiB InnoDB buffer
+pool, cold restarts, and concurrent \verb|VisibilityWorker| snapshots
+(\textbf{0 deadlocks and 0 retries} in every run; max visibility gap 200.4\,s
+on SF24 baseline and 58.6\,s on SF24 optimized, both below TPC-DI's 300\,s
+limit). Historical speedups stayed tightly bounded at
+26.88$\times$--27.66$\times$ across 8$\times$ data growth, while incremental
+speedups climbed from 3.56$\times$ (SF3) to 5.08$\times$ (SF24). At SF24,
+\verb|tpcdi_validation.sql| accounted for a large share of optimized incremental
+time, while baseline SF24 historical peak memory reached 11.1\,GB Python and
+13.9\,GB \verb|mysqld| RSS (confirming why the shared 6\,GiB pool prevented OOM
+on 24\,GiB unified memory) versus 2.7\,GB Python and 6.2\,GB \verb|mysqld| RSS
+for optimized SF24.
 
-\subsubsection{Audit and data-quality verification}
-On \verb|tpcdi_opt_sf3_10422590| with concurrent visibility queries active, the
-adapted \verb|tpcdi_audit.sql| passed \textbf{258 / 258} checks (0 failures),
-including all 22 visibility row-count and joined row-count checks. To align
-with the generator \verb|Audit| table and official \verb|tpcdi_audit.sql|,
-\verb|DimCustomer| Batch~1 alerts (251 invalid tier, 8 DOB out of range) are
-emitted on \verb|NEW| actions only, and \verb|DimTrade.BatchID| is updated to
-the closing/updating batch (an explicitly documented deviation from
-Clause~4.6.7.2, which specifies retaining the creation batch). On the
-unmodified reference baseline SF3 database (\verb|tpcdi_ref_sf3_5bb3aff2|),
-adding post-timing audit indexes (0.64\,s) enabled \verb|tpcdi_audit.sql| to
-finish in 29.89\,s with \textbf{215 / 236} OK (21 failures caused by genuine
-reference-repo defects: missing SCD2 propagation, overlapping dates, 258
-dropped trades, duplicated \verb|FactMarketHistory| rows, bad foreign-key
-joins, and invalid \verb|Prospect.MarketingNameplate| values). These baseline
-bugs were intentionally left unfixed to preserve an unaltered baseline.
+\textbf{Paired sustainability metrics} (unbroken single-session comparisons;
+SF12/SF24 baseline stitched runs omit cross-phase I/O deltas):
+\begin{itemize}
+  \item \textbf{SF3:} CPU 710.46$\to$51.15\,s (13.89$\times$), RAM
+  5,260.83$\to$131.34\,GiB$\cdot$s (40.06$\times$), SSD written
+  10,252.11$\to$1,825.07\,MiB (5.62$\times$; redo 3,492.63$\to$568.58\,MiB),
+  modeled energy 14.11$\to$0.95\,kJ ($-93.27\%$; 0.5488$\to$0.0369\,gCO$_2$e).
+  \item \textbf{SF6:} CPU 1,558.70$\to$143.51\,s (10.86$\times$), RAM
+  9,804.38$\to$362.62\,GiB$\cdot$s (27.04$\times$), SSD written
+  25,590.16$\to$4,217.46\,MiB (6.07$\times$; redo 7,220.00$\to$1,198.07\,MiB),
+  modeled energy 30.95$\to$2.56\,kJ ($-91.72\%$; 1.2038$\to$0.0996\,gCO$_2$e).
+\end{itemize}
+Optimized SF12/SF24 alone consumed 261.11 / 555.63\,CPU-s,
+810.54 / 2,156.45\,GiB$\cdot$s RAM, 10,310.87 / 25,922.57\,MiB SSD writes, and
+modeled 4.74 / 10.11\,kJ (0.1843 / 0.3930\,gCO$_2$e).
+
+$^\ddagger$SF6 is retained to preserve the 2$\times$ doubling series despite
+two DIGen~1.1.0 \verb|WatchHistory.txt| anomalies absent on SF3/SF12/SF24:
+(a)~27 rows referencing phantom symbols \verb|GNE..GNN| absent from
+\verb|FINWIRE| (10 B1, 4 B2, 13 B3; skipped with loud warnings in both
+pipelines), and (b)~541 rows across 60 securities (\verb|GKT..GND|) predating
+each security's \verb|FINWIRE| \verb|EffectiveDate|.
+
+$^\S$SF12 and SF24 optimized passed \textbf{256/258} after fixing the
+\verb|INACTIVE| customer \verb|Prospect|-update guard (matching
+\verb|scripts/load_incremental_customers.py| and \verb|tpcdi_audit.sql|); the
+only 2 remaining non-OK rows across SF6/SF12/SF24 are DIGen~1.1.0's Batch~2/3
+\verb|C_DOB_TO| audit bug (flagging DOBs up to \verb|1918-08-22| despite
+\verb|BatchDate = 2017-07-08/09|; Batch~1 matches exactly on all SFs). Baseline
+SF12 and SF24 totals stitch the verified Batch~1 and Batch~2 timings
+(\verb|overnight_20261223_100318_0744c71c| and
+\verb|overnight_20261222_233807_11b178f5|) with the Batch~3 completion run
+(\verb|baseline_b3_completion_20261223|) after patching a copy-paste
+\verb|invalid_tiers|/\verb|invalid_dobs| crash in \verb|incremental.py|.
+
+\subsubsection{Speedup alongside correctness gains}
+This evaluation acknowledges \textbf{both} performance/sustainability
+improvements and correctness gains. Comparing \verb|tpcdi_ref_sf3_bd79ef52|
+against \verb|tpcdi_audit.sql|, raw source files, and this repository's
+\verb|scripts/load_*.py| loaders confirms that \verb|ref_repo/TPC-DI-main| does
+\emph{not} produce correct TPC-DI results as shipped: across SF3--SF24 it
+passed 229--238/258 checks (20--29 failures from missing SCD2 propagation,
+overlapping dates, duplicated \verb|FactMarketHistory| rows, and invalid
+\verb|MarketingNameplate| values) and carries a hidden
+\textbf{FactCashBalances} overwrite bug missed by \verb|tpcdi_audit.sql|
+(SF3 Account~39 Batch~1 sum $-1{,}355{,}860.06$ + Batch~2 delta $-4{,}718.88$
+= $-1{,}360{,}578.94$ in source and optimized, versus $-4{,}718.88$ in baseline;
+total \verb|SUM(Cash)| off by \$119.49M). All runtime-only compatibility patches
+(\verb|SPrating = "NA"| \verb|fillna|, SQL apostrophe escaping for
+\verb|L'Anglais|/\verb|O'Hearn|/\verb|D'Anjou|, \verb|FactWatches| \verb|NaN|
+skip, and the \verb|invalid_dobs| copy-paste fix) reside strictly in
+\verb|portability.diff|, keeping \verb|ref_repo/| untouched.
 
 \subsubsection{Threats to validity}
 The full SF3--SF24 overnight baseline versus optimized sweep has not yet been

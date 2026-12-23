@@ -5,6 +5,132 @@ files and specification sections, refine the phase plan, and add decisions
 with context, alternatives, consequences, and verification. Record changes to
 earlier decisions rather than silently replacing them.
 
+## D40: Completed SF3--SF24 comparison (speedup + correctness + sustainability)
+
+- **Context:** After fixing a `NameError` (`stripped = line.strip()`) introduced
+  in `scripts/run_ref_benchmark.py:_run_phase_subprocess` (verified with a
+  `symtable` zero-undefined-globals check across all 6 scripts plus a subprocess
+  parser smoke test), the resumed sweep
+  (`results/overnight_20261223_100318_0744c71c`) completed baseline SF6 end-to-end,
+  baseline SF12 historical, and all 4 optimized SFs (SF3 resumed; SF6, SF12, SF24
+  fresh). Both baseline SF12 and SF24 finished Batch 1 and Batch 2 cleanly, then
+  crashed at Batch 3 on a copy-paste bug in `ref_repo/scripts/incremental.py`
+  lines 791--799 (`invalid_dobs["MessageData"]` referenced dropped
+  `invalid_tiers` columns).
+- **Completion (`results/baseline_b3_completion_20261223`):**
+  1. Patched `invalid_tiers` -> `invalid_dobs` in the staged patch layer of
+     `scripts/run_ref_benchmark.py` (`ref_repo/` remains completely unmodified).
+  2. Verified `tpcdi_ref_sf12_552d71b1` and `tpcdi_ref_sf24_3798f079` had clean
+     Batch 1 + Batch 2 data and zero `BatchID >= 3` rows across all dimension and
+     fact tables, cleared partial Batch 3 `DImessages`, and completed Batch 3 +
+     `scripts.audit` + post-timing audit indexes + `tpcdi_audit.sql` under the
+     shared 6 GiB pool with `VisibilityWorker` ON (MySQL cleanly restored).
+  3. Saved the consolidated SF3--SF24 CSV and charts to
+     `results/final_complete_sf3_sf24/` (explicitly tagging SF12/SF24 baseline as
+     stitched `hist + B2 + B3` while leaving raw run directories untouched).
+- **Complete SF3--SF24 results (shared 6 GiB pool, 0 deadlocks / 0 retries everywhere):**
+  - **SF3:** Base `691.04 s` (`643.80 + 46.71 + 0.53`, `237/258`) vs Opt
+    **`36.52 s`** (`23.32 + 13.12 + 0.04`, **`258/258`**) = **`18.92x`**
+    (`27.61x` hist, `3.56x` inc).
+  - **SF6** (kept per decision; DIGen SF6 anomalies documented): Base
+    `1,514.85 s` (`1,406.83 + 107.49 + 0.53`, `229/258`) vs Opt **`81.85 s`**
+    (`52.30 + 29.51 + 0.03`, `249/258`) = **`18.51x`** (`26.90x` hist, `3.64x` inc).
+  - **SF12:** Base `3,266.80 s` (`3,059.20 + 207.03 + 0.57`, `235/258`) vs Opt
+    **`164.42 s`** (`113.81 + 50.56 + 0.03`, **`256/258`**) = **`19.87x`**
+    (`26.88x` hist, `4.09x` inc).
+  - **SF24:** Base `7,492.67 s` (`6,974.49 + 517.60 + 0.58`, `238/258`) vs Opt
+    **`354.22 s`** (`252.17 + 101.98 + 0.03`, **`256/258`**) = **`21.15x`**
+    (`27.66x` hist, `5.08x` inc).
+- **Paired sustainability (single unbroken runs; SF12/SF24 baseline stitched so omitted):**
+  - **SF3:** CPU `710.46 -> 51.15 s` (`13.89x`), RAM `5,260.83 -> 131.34 GiB·s`
+    (`40.06x`), SSD write `10,252.11 -> 1,825.07 MiB` (`5.62x`), redo
+    `3,492.63 -> 568.58 MiB`, modeled energy `14.11 -> 0.95 kJ` (`-93.27%`,
+    `0.5488 -> 0.0369 gCO2e`).
+  - **SF6:** CPU `1,558.70 -> 143.51 s` (`10.86x`), RAM `9,804.38 -> 362.62 GiB·s`
+    (`27.04x`), SSD write `25,590.16 -> 4,217.46 MiB` (`6.07x`), redo
+    `7,220.00 -> 1,198.07 MiB`, modeled energy `30.95 -> 2.56 kJ` (`-91.72%`,
+    `1.2038 -> 0.0996 gCO2e`).
+- **Interpretation:** Report explicitly acknowledges **both** runtime/sustainability
+  improvements and correctness gains (`229--238/258` + silent `FactCashBalances`
+  overwrite bug on reference baseline vs `258/258` SF3, `256/258` SF12/24, and
+  `249/258` SF6 with documented DIGen 1.1.0 anomalies).
+
+## D39: Baseline correctness audit, overnight failure triage, and resume/rerun-failed CLI
+
+- **Context:** The first full overnight run (`results/overnight_20261222_233807_11b178f5`,
+  23:38--02:30, MySQL cleanly restored to `COMPILED` defaults) completed SF3
+  end-to-end (`691.04 s` baseline vs `36.52 s` optimized = **`18.92x`**,
+  `27.61x` historical, `3.56x` incremental; `0` deadlocks and `0` retries across
+  all 6 `VisibilityWorker` runs), completed SF6/SF24 baseline historical
+  (`1,388.09 s` / `6,974.49 s`), and completed SF12/SF24 optimized
+  (`161.33 s` / `355.16 s`, `28.08x` SF24 historical speedup). However, baseline
+  SF6/SF12/SF24 and optimized SF6 failed, and optimized SF12/SF24 scored
+  `255/258`. Before fixing, we verified whether `ref_repo/TPC-DI-main` produces
+  correct TPC-DI results.
+- **Findings -- Is the reference baseline correct? NO.**
+  Verified against `tpcdi_audit.sql`, raw source files, and this repo's own
+  `scripts/load_*.py` loaders:
+  1. `tpcdi_audit.sql` SF3: baseline `237/258` OK (`21` failures) vs optimized
+     `258/258` OK.
+  2. **Hidden `FactCashBalances` corruption in `ref_repo` (missed by
+     `tpcdi_audit.sql`):** Batch 1 matches exactly (`-124,220,160,422.06`), but
+     after Batches 2--3 baseline `SUM(Cash)` diverges by `$119.49M`
+     (`-124,217,665,960.28` vs `-124,337,152,372.49`). Spot-checking Account 39:
+     Batch 1 source sum = `-1,355,860.06`, Batch 2 delta = `-4,718.88`, expected
+     = `-1,360,578.94` (exact match in `optimized_tpcdi.py`), whereas `ref_repo`
+     overwrote the balance with `-4,718.88`.
+  3. Structural differences vs `optimized_tpcdi.py` and `scripts/load_*.py`:
+     missing SCD2 propagation (`DimAccount` `12,935` vs `16,211`; `DimSecurity`
+     `2,400` vs `3,147`), duplicated `FactMarketHistory` (`1,309,036` vs
+     `1,286,344`), and `Prospect.IsCustomer` (`3,422` vs `3,402`). Exact matches
+     on all 6 reference tables, `DimBroker`, `DimCompany`, `Financial`,
+     `DimTrade`, `FactHoldings`, and `FactWatches` on SF3.
+- **Root causes & fixes applied (`ref_repo/` kept untouched):**
+  1. **Bug in `scripts/optimized_tpcdi.py`:** Removed `or cur_st["Status"] != "ACTIVE"`
+     when propagating changed `Prospect` demographics to `DimCustomer` (now
+     matches both `tpcdi_audit.sql` line 497 and `scripts/load_incremental_customers.py`
+     lines 202--215 while keeping `Prospect.IsCustomer` active-only).
+  2. **DIGen 1.1.0 SF6 phantom `WatchHistory` symbols:** SF6 `FINWIRE*` has
+     `4,398` securities (`max = AAAAAAAAAAAAGND`), `DailyMarket.txt` and
+     `Trade.txt` stay `<= AAAAAAAAAAAAGMI`, but `WatchHistory.txt` references
+     `GNE..GNN` (`10` B1 + `4` B2 + `13` B3 = `27` rows). Added opt-in
+     `--skip-missing-watch-symbols` to `optimized_tpcdi.py` (enabled by default
+     in `run_overnight_tpcdi.py`, override with `--strict-watch-symbols`) and a
+     `pd.isna` skip in staged `ref_repo` `incremental.py:update_or_insert`, both
+     emitting loud `WARNING|FactWatches|...` lines (`0` skipped on SF3/SF12/SF24).
+  3. **DIGen 1.1.0 Batch 2/3 `C_DOB_TO` audit bug (documented, NOT gamed):**
+     Batch 1 matches exact 100-year cutoff on every SF (`SF3: 8/8`, `SF12: 30/30`,
+     `SF24: 85/85`), matching `scripts/load_incremental_customers.py`. In
+     Batches 2--3 (`BatchDate = 2017-07-08/09`), DIGen's `Customer_audit.csv`
+     flags DOBs up to `1918-08-22` (98.9 yr old) while ignoring `1918-11-29`.
+     Both loaders retain the spec-compliant 100-year cutoff.
+  4. **Staged `ref_repo` portability patches (`portability.diff`):**
+     `df_cmp["SPrating"].fillna("")` in `historical.py:674` (SF12 `TypeError`
+     on `NaN`), SQL apostrophe escaping in `incremental.py:697-710` (SF24
+     `O'HEARN` syntax crash; `address2 = address1.upper()` bug left intact), and
+     `pd.isna` skip on `FactWatches` (SF6 `nan` crash).
+  5. **Rerun flexibility in `scripts/run_overnight_tpcdi.py`:** Added
+     `--baseline-sf`, `--opt-sf`, `--resume-from`, `--only-failed`, and
+     `--reuse-baseline-db SF=DBNAME` (validating `BatchID >= 2` row count is 0
+     and clearing stale visibility rows before incremental reuse). Confirmed
+     `tpcdi_ref_sf24_3798f079` is clean Batch-1-only; `tpcdi_ref_sf6_74a03635`
+     is dirty (half-loaded Batch 2) and must rerun from scratch.
+- **Verification:**
+  - All 3 new `ref_repo` patches apply and compile cleanly; `ref_repo/` clean;
+    `98/98` unit tests pass (`skipped=4`); CLI parsing checks pass.
+  - Live optimized SF6 (`results/overnight_20261223_093159_2ee8aa7e`,
+    `tpcdi_opt_sf6_82fa8e0e`): completed in **`84.59 s`** (`54.71 s` hist,
+    `29.78 s` inc, `0.04 s` audit load; `661.0 MB` py RSS, `2,929.2 MB` `mysqld`
+    RSS; `136.07` CPU-s, `4,226.15 MiB` SSD, modeled `2.464 kJ` / `0.0958 gCO2e`;
+    `3` vis queries, **`0` deadlocks, `0` retries**). Skipped exact `10 + 4 + 13`
+    phantom symbols. Audit: **`249/258` OK** (`DimCustomer demographic fields` =
+    **OK**; 9 non-OK = 2 DIGen `C_DOB_TO` B2/3 + 6 `FactWatches` row/active count
+    mismatches from the 27 skipped phantom rows + `FactWatches SK_SecurityID`
+    because 541 SF6 `WatchHistory` rows across 60 securities `GKT..GND` predate
+    their security's `FINWIRE` `EffectiveDate`, causing `bisect_right - 1 == -1`
+    wraparound — a second SF6 DIGen anomaly absent on SF3/SF12/SF24). MySQL
+    restored cleanly.
+
 ## D38: Unlimited overnight timeouts, second runtime-reduction pass, and colleague overview
 
 - **Context:** To obtain actual completion times across the overnight SF3--SF24

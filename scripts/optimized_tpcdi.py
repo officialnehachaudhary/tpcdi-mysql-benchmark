@@ -1136,18 +1136,27 @@ def _load_holdings(cur, batch_dir: Path, batch_id: int) -> None:
 
 
 def _load_watches(
-    cur, b1_dir: Path, refs: dict, cust_index: dict, sec_index: dict, tmp_dir: Path
-) -> None:
+    cur, b1_dir: Path, refs: dict, cust_index: dict, sec_index: dict, tmp_dir: Path,
+    skip_missing_watch_symbols: bool = False,
+) -> int:
     date_ord_sk = refs["date_ord_sk"]
     day_ord_cache: dict[str, tuple[int, int]] = {}
     last_cust: dict[int, tuple[int, int, int]] = {}
     last_sec: dict[str, tuple[int, int, int]] = {}
     placements: list[list] = []
     open_idx: dict[tuple[int, str], int] = {}
+    skipped_missing = 0
+    skipped_syms: set[str] = set()
     bisect_right = bisect.bisect_right
     with (b1_dir / "WatchHistory.txt").open(encoding="utf-8", newline="") as f:
         for line in f:
             cid_s, symb, ts, action = line.rstrip("\r\n").split("|")
+            if symb not in sec_index:
+                if not skip_missing_watch_symbols:
+                    raise KeyError(symb)
+                skipped_missing += 1
+                skipped_syms.add(symb)
+                continue
             d_s = ts[:10]
             d_info = day_ord_cache.get(d_s)
             if d_info is None:
@@ -1182,6 +1191,12 @@ def _load_watches(
                 idx = open_idx.pop(key)
                 placements[idx][3] = d_sk
 
+    if skipped_missing:
+        print(
+            f"WARNING|FactWatches|batch1_skipped_missing_symbols|{skipped_missing}|"
+            f"{','.join(sorted(skipped_syms))}",
+            flush=True,
+        )
     tsv = tmp_dir / "fact_watches.tsv"
     buf: list[str] = []
     buf_append = buf.append
@@ -1199,6 +1214,7 @@ def _load_watches(
         ("SK_CustomerID", "SK_SecurityID", "SK_DateID_DatePlaced", "SK_DateID_DateRemoved", "BatchID"),
         tsv,
     )
+    return skipped_missing
 
 
 def _load_market_history(
@@ -1361,7 +1377,8 @@ def _run_incremental_batch(
     tmp_dir: Path,
     timings: list[dict],
     state_cache: dict | None = None,
-) -> None:
+    skip_missing_watch_symbols: bool = False,
+) -> int:
     def mark(step: str, t0: float) -> None:
         dt = time.perf_counter() - t0
         timings.append({"phase": f"incremental_b{batch_id}", "step": step, "seconds": round(dt, 6)})
@@ -1497,9 +1514,10 @@ def _run_incremental_batch(
         if flag == "U" and st["Status"] == "INACTIVE":
             inactivated_cids.add(cid)
 
-    # Also update customers whose matching Prospect demographics changed
+    # Also update customers (active or inactive) whose matching Prospect demographics changed;
+    # matches tpcdi_audit.sql ('DimCustomer demographic fields') and scripts/load_incremental_customers.py.
     for cid, cur_st in cust_cur.items():
-        if cid in changed_cids or cur_st["Status"] != "ACTIVE":
+        if cid in changed_cids:
             continue
         p = in_prospect_by_key.get(match_key(cur_st))
         if p is None:
@@ -1812,7 +1830,15 @@ def _run_incremental_batch(
     new_open_idx: dict[tuple[int, str], int] = {}
     needed_pairs: list[tuple[int, str]] = []
     needed_seen: set[tuple[int, str]] = set()
+    skipped_watch_missing = 0
+    skipped_watch_syms: set[str] = set()
     for _, _, cid_s, symb, ts, action in watch_cdc:
+        if symb not in sec_cur:
+            if not skip_missing_watch_symbols:
+                raise KeyError(symb)
+            skipped_watch_missing += 1
+            skipped_watch_syms.add(symb)
+            continue
         key = (int(cid_s), symb)
         d_sk = date_sk[ts[:10]]
         parsed_watches.append((key, d_sk, action))
@@ -1823,6 +1849,12 @@ def _run_incremental_batch(
         elif key not in needed_seen:
             needed_seen.add(key)
             needed_pairs.append(key)
+    if skipped_watch_missing:
+        print(
+            f"WARNING|FactWatches|batch{batch_id}_skipped_missing_symbols|{skipped_watch_missing}|"
+            f"{','.join(sorted(skipped_watch_syms))}",
+            flush=True,
+        )
 
     open_watches: dict[tuple[int, str], tuple[int, int, int]] = {}  # (cid, symb) -> (sk_c, sk_s, sk_placed)
     if needed_pairs:
@@ -2017,9 +2049,15 @@ def _run_incremental_batch(
         )
     mark("FactMarketHistory", t0)
     _flush_alerts(cur, batch_id, alerts, tmp_dir)
+    return skipped_watch_missing
 
 
-def run_optimized_etl(sf: int, db_name: str, config: MySQLConfig | None = None) -> dict:
+def run_optimized_etl(
+    sf: int,
+    db_name: str,
+    config: MySQLConfig | None = None,
+    skip_missing_watch_symbols: bool = False,
+) -> dict:
     """Execute the full optimized TPC-DI ETL (Batch 0, 1, 2, 3 + batched FKs) into db_name."""
     if sf not in SCALE_FACTORS:
         raise ValueError(f"unsupported scale factor: {sf}")
@@ -2097,7 +2135,10 @@ def run_optimized_etl(sf: int, db_name: str, config: MySQLConfig | None = None) 
             mark("historical", "FactHoldings", t0)
 
             t0 = time.perf_counter()
-            _load_watches(cur, b1_dir, refs, ca["cust_index"], fw["sec_index"], tmp_dir)
+            skipped_watches = _load_watches(
+                cur, b1_dir, refs, ca["cust_index"], fw["sec_index"], tmp_dir,
+                skip_missing_watch_symbols=skip_missing_watch_symbols,
+            )
             mark("historical", "FactWatches", t0)
 
             t0 = time.perf_counter()
@@ -2138,7 +2179,10 @@ def run_optimized_etl(sf: int, db_name: str, config: MySQLConfig | None = None) 
             # Incremental Batch 2 & 3 (emit markers for concurrent VisibilityWorker)
             print("PHASE|INCREMENTAL_START", flush=True)
             inc1_t0 = time.perf_counter()
-            _run_incremental_batch(cur, dataset_dir, 2, refs, tmp_dir, timings, state_cache=state_cache)
+            skipped_watches += _run_incremental_batch(
+                cur, dataset_dir, 2, refs, tmp_dir, timings,
+                state_cache=state_cache, skip_missing_watch_symbols=skip_missing_watch_symbols,
+            )
             t0 = time.perf_counter()
             _exec_sql_script(cur, validation_sql)
             conn.commit()
@@ -2147,7 +2191,10 @@ def run_optimized_etl(sf: int, db_name: str, config: MySQLConfig | None = None) 
 
             # Incremental Batch 3
             inc2_t0 = time.perf_counter()
-            _run_incremental_batch(cur, dataset_dir, 3, refs, tmp_dir, timings, state_cache=state_cache)
+            skipped_watches += _run_incremental_batch(
+                cur, dataset_dir, 3, refs, tmp_dir, timings,
+                state_cache=state_cache, skip_missing_watch_symbols=skip_missing_watch_symbols,
+            )
             t0 = time.perf_counter()
             _exec_sql_script(cur, validation_sql)
             conn.commit()
@@ -2166,6 +2213,7 @@ def run_optimized_etl(sf: int, db_name: str, config: MySQLConfig | None = None) 
         "incremental_2_seconds": round(inc2_s, 6),
         "incremental_seconds": round(inc1_s + inc2_s, 6),
         "total_load_seconds": round(total_s, 6),
+        "skipped_missing_watch_rows": skipped_watches,
         "steps": timings,
     }
 
@@ -2174,12 +2222,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sf", type=int, choices=SCALE_FACTORS, required=True)
     parser.add_argument("--database", required=True)
+    parser.add_argument(
+        "--skip-missing-watch-symbols", action="store_true",
+        help="skip and warn on DIGen phantom WatchHistory symbols absent from FINWIRE (e.g., SF6 GNE..GNN)",
+    )
     args = parser.parse_args(argv)
-    res = run_optimized_etl(args.sf, args.database)
+    res = run_optimized_etl(
+        args.sf, args.database,
+        skip_missing_watch_symbols=args.skip_missing_watch_symbols,
+    )
     print(
         f"OPT_DONE|sf={args.sf}|hist={res['historical_seconds']:.4f}|"
         f"inc1={res['incremental_1_seconds']:.4f}|inc2={res['incremental_2_seconds']:.4f}|"
-        f"total={res['total_load_seconds']:.4f}",
+        f"total={res['total_load_seconds']:.4f}|skipped_watches={res['skipped_missing_watch_rows']}",
         flush=True,
     )
     return 0
