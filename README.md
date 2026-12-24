@@ -7,6 +7,21 @@ kept unmodified in `ref_repo/`) with our own optimised pipeline at scale
 factors 3, 6, 12 and 24. This is an academic evaluation, **not an official
 TPC result**.
 
+## Quick start (Windows WSL2)
+
+With Python 3.12 and Docker Desktop's WSL integration installed, run in WSL
+from the repository root:
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+mkdir -p data/tpcdi
+docker compose up -d --wait db
+.venv/bin/python -u -m scripts.run_main --sf 3
+```
+
+This runs the modular benchmark, not the macOS baseline-versus-optimised comparison.
+
 ## Results
 
 Final run: all eight runs in one unbroken session on an Apple M5 Pro MacBook
