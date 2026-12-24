@@ -39,7 +39,7 @@ symbols at SF6). Details and sustainability metrics are in
 | `ref_repo/TPC-DI-main/` | Reference implementation (unmodified) and the official audit query |
 | `tests/` | Unit and fixture tests |
 | `tools/DIGen/` | TPC-DI data generator (TPC EULA applies) |
-| `documentation/` | TPC-DI specification, project plan and decision log |
+| `documentation/` | TPC-DI specification and decision log |
 
 ## Quick start (macOS)
 

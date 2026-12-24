@@ -24,8 +24,10 @@ earlier decisions rather than silently replacing them.
   modeled energy `-92.33%` to `-93.64%`.
 - **Cleanup:** Removed the superseded SQL-only pipeline (`sql/02`--`05`,
   `scripts/load_audit.sh`), `ROADMAP.md`, the old `documentation/report.tex`
-  and template, and the unused `tools/DIGen/commons-cli-1.11.0/`; merged
-  `requirements-ref.txt` into `requirements.txt`.
+  and template, the outdated `documentation/project_plan.md` and
+  `instruction.md`, and the unused `tools/DIGen/commons-cli-1.11.0/`,
+  `DIGen_Build.zip`, `DIGen.asp` and `Note.txt`; merged `requirements-ref.txt`
+  into `requirements.txt`.
 
 ## D40: Completed SF3--SF24 comparison (speedup + correctness + sustainability)
 
