@@ -1,75 +1,83 @@
-# TPC-DI-based MySQL warehouse
+# TPC-DI on MySQL
 
-This master's project implements a brokerage data warehouse and measures
-historical and incremental data integration using MySQL 8.4. It is an academic
-TPC-DI-based implementation, **not an official TPC result**. The official audit
-query and SF5 qualification comparison have not been performed.
+An implementation of the TPC-DI 1.1.0 data-integration benchmark on MySQL,
+built for the Data Warehouses course (ULB). We compare a public reference
+implementation ([qasimkhan5x/tpc-di](https://github.com/qasimkhan5x/tpc-di),
+kept unmodified in `ref_repo/`) with our own optimised pipeline at scale
+factors 3, 6, 12 and 24. This is an academic evaluation, **not an official
+TPC result**.
 
-## Status
+## Results
 
-Historical and incremental loaders have been implemented and individually
-checked with SF3 source reconciliation and MySQL fixtures. End-to-end
-orchestration and multi-scale experiments are still being verified. The
-[project plan](documentation/project_plan.md) and
-[decision log](documentation/decision_log.md) record evidence, open issues,
-interpretations and limitations.
+Final run: all eight runs in one unbroken session on an Apple M5 Pro MacBook
+(24 GB), native Homebrew MySQL, identical 6 GiB buffer pool for both pipelines.
+Totals cover the historical load, both incremental updates and the audit-file load.
 
-The loaders use generated audit inputs as source-count guards before the
-automated audit phase, unlike the specified audit-phase ordering. A matching
-count is not an official audit pass. Financial quarter availability and some
-customer data-quality interpretations also require qualification comparison.
+| SF | Raw data | Baseline total | Optimised total | Speedup | Audit OK (baseline / optimised) |
+|---:|---:|---:|---:|---:|---|
+| 3  | 267 MiB | 780.5 s   | 37.0 s  | 21.1× | 237 / **258** of 258 |
+| 6  | 564 MiB | 1,572.8 s | 83.0 s  | 19.0× | 229 / **249** of 258 |
+| 12 | 1.1 GiB | 3,326.3 s | 165.7 s | 20.1× | 235 / **256** of 258 |
+| 24 | 2.3 GiB | 7,453.7 s | 351.2 s | 21.2× | 238 / **256** of 258 |
 
-## Prerequisites
+The remaining failures of the optimised pipeline come from known DIGen 1.1.0
+anomalies (Batch 2/3 customer age-range audit values; phantom `WatchHistory`
+symbols at SF6). Details and sustainability metrics are in
+[BENCHMARK_OVERVIEW.md](BENCHMARK_OVERVIEW.md).
 
-- Python 3.10 or later, Docker and Docker Compose.
-- The TPC-DI 1.1.0 toolkit obtained under its license from
-  <https://www.tpc.org/tpcdi/>. Place `DIGen.jar` and `PDGF` under
-  `tools/DIGen/`; do not redistribute the toolkit.
-- Sufficient disk and memory for generated datasets and retained databases.
-  Compose supplies MySQL 8.4 and Java 8; do not use a production MySQL instance.
+## Repository layout
 
-From PowerShell at the repository root:
+| Path | Contents |
+|---|---|
+| `scripts/optimized_tpcdi.py` | Optimised ETL pipeline (bulk `LOAD DATA`, streaming parsers, interval lookups) |
+| `scripts/run_overnight_tpcdi.py` | Orchestrator: runs baseline and optimised pipelines for all SFs, audit, telemetry |
+| `scripts/run_ref_benchmark.py` | Runs the reference baseline from a staged, portability-patched copy |
+| `scripts/visibility_worker.py`, `scripts/sustainability.py` | Concurrent visibility queries; CPU / I/O / energy telemetry |
+| `scripts/load_*.py` | Modular, unit-tested loaders (reference for the transformation rules) |
+| `scripts/generate_tpcdi_data.sh` | Runs DIGen for one scale factor |
+| `sql/` | Warehouse schema and the official validation / visibility queries |
+| `ref_repo/TPC-DI-main/` | Reference implementation (unmodified) and the official audit query |
+| `tests/` | Unit and fixture tests |
+| `tools/DIGen/` | TPC-DI data generator (TPC EULA applies) |
+| `documentation/` | TPC-DI specification, project plan and decision log |
 
-```powershell
-py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+## Quick start (macOS)
+
+Requirements: Python 3.12, Java 8, Homebrew MySQL 8.4+. See [setup.md](setup.md)
+for installing Java and configuring MySQL (`local_infile`, start/stop).
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+
+# 1. Generate source data (asks you to accept the TPC EULA)
+scripts/generate_tpcdi_data.sh 3          # -> data/tpcdi/sf3/
+
+# 2. Start MySQL, then run the benchmark
+brew services run mysql@8.4
+TPCDI_MYSQL_BREW_SERVICE=mysql@8.4 .venv/bin/python -u -m scripts.run_overnight_tpcdi --sf 3
+brew services stop mysql@8.4
+```
+
+Without `--sf`, all four scale factors are run (about four hours). Results are
+written to `results/overnight_<timestamp>_<id>/`. The orchestrator restarts
+MySQL before every run with `brew services restart` (which also registers
+login autostart; stop the service afterwards as shown), applies the benchmark
+settings and restores the original ones when it finishes.
+
+## Tests
+
+```bash
+.venv/bin/python -m unittest discover -s tests
+```
+
+Set `TPCDI_MYSQL_INTEGRATION=1` to also run the integration tests against a live MySQL server.
+
+## Alternative: Docker
+
+The modular loaders can also run against MySQL in Docker:
+
+```bash
 docker compose up -d --wait db
-.\.venv\Scripts\python.exe -m scripts.run_main
+.venv/bin/python -m scripts.run_main --sf 3
 ```
-
-`run_main` generates or validates the data and invokes the shared load once
-per selected scale factor. The default is SF3; every script below accepts
-`--sf 3 5` for selected scales or `--all` for SF3, SF4, SF5, SF6 and SF10.
-An existing incomplete dataset causes a failure rather than being overwritten.
-SF4 is incomplete, and SF5 is marked untrusted after a generator writer
-exception; both require explicit investigation rather than automatic removal.
-Generated input and the toolkit are excluded from the code package.
-
-```powershell
-.\.venv\Scripts\python.exe -m scripts.generate_data --sf 3 5
-.\.venv\Scripts\python.exe -m scripts.load_data --sf 3
-.\.venv\Scripts\python.exe -m scripts.run_benchmark --sf 3 5
-.\.venv\Scripts\python.exe -m scripts.run_main --all
-.\.venv\Scripts\python.exe -m scripts.clear_results --all
-.\.venv\Scripts\python.exe -m scripts.clear_results --all --yes
-```
-
-The standalone loading and benchmark commands require existing valid inputs.
-Benchmark runs retain a uniquely named MySQL database and write per-scale JSON,
-a CSV summary and, when metrics exist, PNG charts under `results/`. Results
-mark the official audit unavailable; failed and unfinished runs are not
-successes. Input files are hashed before and after each load; the pre-run read
-can warm filesystem caches and influence timings. Cleanup previews managed
-results unless `--yes` is given and never
-deletes datasets, databases, Docker volumes or unrelated files. A separate,
-explicit decision is required to remove retained databases.
-
-Run Python tests with `.\.venv\Scripts\python.exe -m unittest discover -s tests`.
-Set `TPCDI_MYSQL_INTEGRATION=1` to include integration fixtures that create
-additional retained databases.
-
-The course requires a PDF report for submission; this repository contains
-the requested text-only [report source](documentation/report.tex) and
-[template](documentation/report_template.tex). Their results sections must
-be updated from verified experiments. See [setup.md](setup.md) for additional
-setup context and [ROADMAP.md](ROADMAP.md) for the workload overview.

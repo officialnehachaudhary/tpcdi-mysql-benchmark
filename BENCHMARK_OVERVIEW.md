@@ -4,7 +4,7 @@ Short summary of the overnight benchmark comparing the reference TPC-DI reposito
 
 ## What Is Being Run
 
-One unified command runs **both** pipelines sequentially across scale factors **SF3, SF6, SF12, and SF24** (doubling from SF3 ≈ 269 MB raw):
+One unified command runs **both** pipelines sequentially across scale factors **SF3, SF6, SF12, and SF24** (doubling from SF3 ≈ 267 MiB raw):
 
 ```bash
 .venv/bin/python -u -m scripts.run_overnight_tpcdi
@@ -12,7 +12,7 @@ One unified command runs **both** pipelines sequentially across scale factors **
 
 | Setting | Value |
 |---|---|
-| Scale factors | `SF3` (269 MB), `SF6` (574 MB), `SF12` (1.2 GB), `SF24` (2.3 GB) |
+| Scale factors | `SF3` (267 MiB), `SF6` (564 MiB), `SF12` (1.1 GiB), `SF24` (2.3 GiB) |
 | Database engine | Native Homebrew MySQL `26.7.0` (Python `3.12` `.venv`) |
 | Shared MySQL tuning | **6 GiB** InnoDB buffer pool (identical for both pipelines), `512 MiB` tmp tables, `128 MiB` join buffer, `innodb_flush_log_at_trx_commit = 2`, `local_infile = 1` (original defaults backed up & restored on exit) |
 | Isolation / power | Cold MySQL restart before every `(pipeline, SF)` run; `caffeinate -dimsu` sleep guard; warns on heavy GUI apps without force-closing them |
@@ -45,29 +45,36 @@ Addresses `ref_repo`'s future work item without touching ETL code: runs `Visibil
 ### 4. Sustainability Telemetry (`scripts/sustainability.py`)
 Separates **directly measured** metrics (`psutil` Python + `mysqld` CPU seconds, `ram_gib_seconds`, InnoDB `Innodb_data_written`/`Innodb_data_read`/`Innodb_os_log_written` deltas, `rows_per_cpu_second`, `ssd_write_bytes_per_row`) from transparently **modeled** estimates (`5.0 W` idle + `15.0 W` active CPU, `140 gCO2e/kWh` illustrative Belgium grid intensity).
 
-## Complete SF3–SF24 Results (`results/final_complete_sf3_sf24/`)
+## Final SF3–SF24 Results (`results/overnight_20261223_154450_546e1b97/`)
+
+All eight runs (baseline SF3→SF24, then optimized SF3→SF24) completed in one unbroken invocation on 23 Dec 2026 (~4 h). Totals = historical + both incremental updates + audit-file load.
 
 | SF | Baseline Hist / Inc / Total | Optimized Hist / Inc / Total | Speedup (Total / Hist / Inc) | Audit (Base / Opt) | Deadlocks |
 |---|---:|---:|---:|---|---:|
-| **3** | 643.80 / 46.71 / **691.04 s** | 23.32 / 13.12 / **36.52 s** | **18.92×** (27.61× / 3.56×) | 237/258 / **258/258** | **0 / 0** |
-| **6**\* | 1,406.83 / 107.49 / **1,514.85 s** | 52.30 / 29.51 / **81.85 s** | **18.51×** (26.90× / 3.64×) | 229/258 / 249/258 | **0 / 0** |
-| **12**† | 3,059.20 / 207.03 / **3,266.80 s** | 113.81 / 50.56 / **164.42 s** | **19.87×** (26.88× / 4.09×) | 235/258 / **256/258** | **0 / 0** |
-| **24**† | 6,974.49 / 517.60 / **7,492.67 s** | 252.17 / 101.98 / **354.22 s** | **21.15×** (27.66× / 5.08×) | 238/258 / **256/258** | **0 / 0** |
+| **3** | 723.62 / 56.25 / **780.50 s** | 23.74 / 13.19 / **36.98 s** | **21.11×** (30.48× / 4.26×) | 237/258 / **258/258** | **0 / 0** |
+| **6**\* | 1,467.74 / 104.58 / **1,572.84 s** | 53.21 / 29.70 / **82.98 s** | **18.96×** (27.58× / 3.52×) | 229/258 / 249/258 | **0 / 0** |
+| **12** | 3,101.58 / 224.18 / **3,326.27 s** | 115.40 / 50.18 / **165.65 s** | **20.08×** (26.88× / 4.47×) | 235/258 / **256/258** | **0 / 0** |
+| **24** | 6,913.65 / 539.49 / **7,453.65 s** | 251.77 / 99.40 / **351.23 s** | **21.22×** (27.46× / 5.43×) | 238/258 / **256/258** | **0 / 0** |
 
-**Paired sustainability (unbroken single-session comparisons):**
-- **SF3:** CPU-s `710.46` → **`51.15 s`** (`13.89×`); RAM `5,260.83` → **`131.34 GiB·s`** (`40.06×`); SSD written `10,252.11` → **`1,825.07 MiB`** (`5.62×`); redo `3,492.63` → **`568.58 MiB`**; modeled energy `14.11` → **`0.95 kJ`** (`-93.27%`, `0.5488` → `0.0369 gCO2e`).
-- **SF6:** CPU-s `1,558.70` → **`143.51 s`** (`10.86×`); RAM `9,804.38` → **`362.62 GiB·s`** (`27.04×`); SSD written `25,590.16` → **`4,217.46 MiB`** (`6.07×`); redo `7,220.00` → **`1,198.07 MiB`**; modeled energy `30.95` → **`2.56 kJ`** (`-91.72%`, `1.2038` → `0.0996 gCO2e`).
-- **Optimized SF12 / SF24:** `261.11 / 555.63 CPU-s`, `810.54 / 2,156.45 GiB·s`, `10,310.87 / 25,922.57 MiB` SSD writes, modeled `4.74 / 10.11 kJ` (`0.1843 / 0.3930 gCO2e`).
+Historical throughput: baseline 5,618–6,434 rows/s vs optimized 154,282–191,205 rows/s.
 
-*\*SF6 is retained to preserve the 2× doubling series; DIGen 1.1.0 emits 27 phantom `WatchHistory.txt` rows (`GNE..GNN` absent from `FINWIRE`: 10 B1, 4 B2, 13 B3, skipped with warnings in both pipelines) plus 541 rows across `GKT..GND` predating their security's `EffectiveDate` (absent on SF3/12/24).*
-*†SF12/SF24 baseline totals stitch verified Batch 1 + Batch 2 runs (`overnight_20261223_100318_0744c71c` / `overnight_20261222_233807_11b178f5`) with the Batch 3 completion run (`baseline_b3_completion_20261223`) after patching a copy-paste `invalid_tiers`/`invalid_dobs` crash in staged `incremental.py`. The only 2 non-OK rows on SF12/SF24 optimized are DIGen 1.1.0's Batch 2/3 `C_DOB_TO` audit bug (flags DOBs up to `1918-08-22` despite `BatchDate = 2017-07-08/09`).*
+**Sustainability (baseline → optimized):**
+
+| SF | CPU time (s) | RAM·time (GiB·s) | InnoDB data written (MiB) | Modeled energy (kJ) |
+|---|---:|---:|---:|---:|
+| 3 | 798.4 → **60.7** (13.16×) | 4,095.6 → **132.5** (30.92×) | 10,595.7 → **1,729.9** (6.13×) | 15.88 → **1.10** (−93.10%) |
+| 6 | 1,612.5 → **118.8** (13.58×) | 8,462.5 → **287.0** (29.49×) | 26,031.0 → **4,201.6** (6.20×) | 32.05 → **2.20** (−93.15%) |
+| 12 | 3,440.4 → **293.8** (11.71×) | 19,442.4 → **777.9** (24.99×) | 65,277.1 → **9,889.8** (6.60×) | 68.24 → **5.23** (−92.33%) |
+| 24 | 7,780.9 → **535.7** (14.52×) | 46,934.1 → **2,363.0** (19.86×) | 173,784.1 → **28,843.1** (6.03×) | 153.98 → **9.79** (−93.64%) |
+
+*\*SF6 is retained to preserve the 2× doubling series; DIGen 1.1.0 emits 27 phantom `WatchHistory.txt` rows (`GNE..GNN` absent from `FINWIRE`: 10 B1, 4 B2, 13 B3, skipped with warnings in both pipelines) plus 541 rows across `GKT..GND` predating their security's `EffectiveDate` (absent on SF3/12/24). The 2 non-OK checks of the optimized pipeline at SF6/12/24 are DIGen 1.1.0's Batch 2/3 `C_DOB_TO` audit bug (flags DOBs up to `1918-08-22` despite `BatchDate = 2017-07-08/09`); both pipelines keep the spec-compliant 100-year cutoff.*
 
 *Speedup + correctness note:* `ref_repo/TPC-DI-main` is **not** semantically exact as shipped (`229–238/258` audit OK plus a hidden `$119.49M` `FactCashBalances` Batch 2/3 overwrite bug missed by `tpcdi_audit.sql`, verified on Account 39). Results therefore report **both** runtime/sustainability gains and correctness gains; `ref_repo/` remains completely untouched on disk (`portability.diff` holds only crash-preventing compatibility patches).
 
 ## Reproducing From Scratch
 
-Close heavy GUI apps and plug into AC power first, then run:
+Close heavy GUI apps and plug into AC power first, then run (set `TPCDI_MYSQL_BREW_SERVICE` to your Homebrew service name, e.g. `mysql@8.4`; default `mysql`):
 ```bash
-.venv/bin/python -u -m scripts.run_overnight_tpcdi
+TPCDI_MYSQL_BREW_SERVICE=mysql@8.4 .venv/bin/python -u -m scripts.run_overnight_tpcdi
 ```
 Optional flags: `--sf 3 6`, `--baseline-sf ...`, `--opt-sf ...`, `--resume-from <dir>`, `--only-failed`, `--reuse-baseline-db SF=DBNAME`, `--skip-baseline`, `--skip-optimized`, `--strict-watch-symbols`, `--buffer-pool-gb 6`, `--visibility-interval 240`, `--drop-temp-db`.

@@ -5,6 +5,28 @@ files and specification sections, refine the phase plan, and add decisions
 with context, alternatives, consequences, and verification. Record changes to
 earlier decisions rather than silently replacing them.
 
+## D41: Final unbroken SF3--SF24 run supersedes the stitched D40 numbers
+
+- **Context:** D40's SF12/SF24 baseline totals were stitched from separate
+  runs. A later full sweep with the D39/D40 fixes ran in a single
+  invocation (`results/overnight_20261223_154450_546e1b97`, 23 Dec 2026,
+  ~4 h): baseline SF3, SF6, SF12, SF24, then optimized at the same SFs. All
+  eight runs completed (return code 0), 0 deadlocks / 0 retries.
+- **Decision:** This run is the canonical result for the README,
+  `BENCHMARK_OVERVIEW.md` and the report. D40's numbers remain as history.
+- **Results (total = hist + inc + audit load):** SF3 `780.50 -> 36.98 s`
+  (`21.11x`), SF6 `1,572.84 -> 82.98 s` (`18.96x`), SF12 `3,326.27 -> 165.65 s`
+  (`20.08x`), SF24 `7,453.65 -> 351.23 s` (`21.22x`); historical speedup
+  `26.88x--30.48x`. Audit OK baseline `229--238/258`, optimized `258/258`
+  (SF3), `249/258` (SF6), `256/258` (SF12, SF24); remaining failures are the
+  DIGen anomalies documented in D39. Sustainability is now paired for all four
+  SFs: CPU `11.71x--14.52x` lower, InnoDB data written `6.03x--6.60x` lower,
+  modeled energy `-92.33%` to `-93.64%`.
+- **Cleanup:** Removed the superseded SQL-only pipeline (`sql/02`--`05`,
+  `scripts/load_audit.sh`), `ROADMAP.md`, the old `documentation/report.tex`
+  and template, and the unused `tools/DIGen/commons-cli-1.11.0/`; merged
+  `requirements-ref.txt` into `requirements.txt`.
+
 ## D40: Completed SF3--SF24 comparison (speedup + correctness + sustainability)
 
 - **Context:** After fixing a `NameError` (`stripped = line.strip()`) introduced

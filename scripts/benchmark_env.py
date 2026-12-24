@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BACKUP_PATH = ROOT / "results" / ".mysql_vars_backup.json"
 
 # Settings mirrored from TPC-DS-MySQL, with the InnoDB buffer pool lowered to
-# 6 GiB (matching TPC-DS_report.tex Group A) so BOTH baseline SF24 pandas and
+# 6 GiB (matching Group A of our TPC-DS study) so BOTH baseline SF24 pandas and
 # optimized runs share identical MySQL limits with zero overspill on 24 GiB RAM.
 # Order matters: lower innodb_io_capacity before innodb_io_capacity_max.
 DEFAULT_BUFFER_POOL_GIB = 6

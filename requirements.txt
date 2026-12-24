@@ -1,1 +1,10 @@
+# Python dependencies for the optimised pipeline, the reference baseline
+# (ref_repo/) and the benchmark orchestration.
+lxml>=5.0
+pandas>=2.2,<2.3
+numpy>=1.26,<2.0
+sqlalchemy>=2.0.23,<2.1
+mysql-connector-python>=8.4
+tqdm>=4.66
+psutil>=5.9
 matplotlib==3.10.8
