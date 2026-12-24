@@ -3,7 +3,7 @@
 An implementation of the TPC-DI 1.1.0 data-integration benchmark on MySQL,
 built for the Data Warehouses course (ULB). We compare a public reference
 implementation ([qasimkhan5x/tpc-di](https://github.com/qasimkhan5x/tpc-di),
-kept unmodified in `ref_repo/`) with our own optimised pipeline at scale
+kept mainly unmodified (minor bug fixes were made to run) in `ref_repo/`) with our own optimised pipeline at scale
 factors 3, 6, 12 and 24. This is an academic evaluation, **not an official
 TPC result**.
 
