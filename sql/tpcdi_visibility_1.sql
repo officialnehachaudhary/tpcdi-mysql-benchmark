@@ -18,7 +18,7 @@
 
 insert into DImessages
 select
-	 CURRENT_TIMESTAMP as MessageDateAndTime
+	 CURRENT_TIMESTAMP(3) as MessageDateAndTime
 	,case when BatchID is null then 0 else BatchID end as BatchID
 	,MessageSource
 	,MessageText 

@@ -1,4 +1,4 @@
---DATA WAREHOUSE SCHEMA CREATION--
+-- DATA WAREHOUSE SCHEMA CREATION --
 
 -- TPC-DI Data Warehouse schema for MySQL.
 
@@ -15,7 +15,8 @@ CREATE TABLE DimAccount (
     BatchID        DECIMAL(5, 0)  NOT NULL,
     EffectiveDate  DATE NOT NULL,
     EndDate        DATE NOT NULL,
-    PRIMARY KEY (SK_AccountID)
+    PRIMARY KEY (SK_AccountID),
+    KEY idx_account_history (AccountID, EffectiveDate, EndDate)
 );
 
 -- 3.2.2 DimBroker
@@ -97,7 +98,8 @@ CREATE TABLE DimCustomer (
     BatchID             DECIMAL(5, 0)  NOT NULL,
     EffectiveDate       DATE NOT NULL,
     EndDate             DATE NOT NULL,
-    PRIMARY KEY (SK_CustomerID)
+    PRIMARY KEY (SK_CustomerID),
+    KEY idx_customer_history (CustomerID, EffectiveDate, EndDate)
 );
 
 
@@ -121,7 +123,8 @@ CREATE TABLE DimDate (
     FiscalQtrID        DECIMAL(5, 0)  NOT NULL,
     FiscalQtrDesc      CHAR(20) NOT NULL,
     HolidayFlag        BIT NULL,
-    PRIMARY KEY (SK_DateID)
+    PRIMARY KEY (SK_DateID),
+    KEY idx_date_value (DateValue)
 );
 
 
@@ -143,7 +146,8 @@ CREATE TABLE DimSecurity (
     BatchID                DECIMAL(5, 0) NOT NULL,
     EffectiveDate          DATE NOT NULL,
     EndDate                DATE NOT NULL,
-    PRIMARY KEY (SK_SecurityID)
+    PRIMARY KEY (SK_SecurityID),
+    KEY idx_security_history (Symbol, EffectiveDate, EndDate)
 );
 
 -- 3.2.7 DimTime
@@ -158,7 +162,8 @@ CREATE TABLE DimTime (
     SecondDesc       CHAR(20) NOT NULL,
     MarketHoursFlag  BIT NULL,
     OfficeHoursFlag  BIT NULL,
-    PRIMARY KEY (SK_TimeID)
+    PRIMARY KEY (SK_TimeID),
+    KEY idx_time_value (TimeValue)
 );
 
 -- 3.2.7.1 DimTrade
@@ -189,7 +194,7 @@ CREATE TABLE DimTrade (
 
 -- 3.2.8 DImessages
 CREATE TABLE DImessages (
-    MessageDateAndTime  DATETIME NOT NULL,
+    MessageDateAndTime  DATETIME(3) NOT NULL,
     BatchID             DECIMAL(5, 0)  NOT NULL,
     MessageSource       CHAR(30) NULL,
     MessageText         CHAR(50) NOT NULL,
@@ -220,7 +225,7 @@ CREATE TABLE FactHoldings (
     CurrentPrice    DECIMAL(8, 2) NOT NULL CHECK (CurrentPrice > 0),
     CurrentHolding  DECIMAL(6, 0) NOT NULL,
     BatchID         DECIMAL(5, 0)  NOT NULL,
-    PRIMARY KEY (CurrentTradeID)
+    KEY idx_holding_current_trade (CurrentTradeID)
 );
 
 -- 3.2.11 FactMarketHistory
@@ -250,7 +255,7 @@ CREATE TABLE FactWatches (
     SK_DateID_DatePlaced    DECIMAL(11, 0)  NOT NULL,
     SK_DateID_DateRemoved   DECIMAL(11, 0)  NULL,
     BatchID                 DECIMAL(5, 0)  NOT NULL,
-    PRIMARY KEY (SK_CustomerID, SK_SecurityID, SK_DateID_DatePlaced)
+    KEY idx_watch_placement (SK_CustomerID, SK_SecurityID, SK_DateID_DatePlaced)
 );
 
 -- 3.2.13 Industry
@@ -343,5 +348,5 @@ CREATE TABLE Audit (
     Date       DATE NULL,
     Attribute  CHAR(50) NOT NULL,
     Value      DECIMAL(15, 0) NULL,
-    DValue     DECIMAL(15, 5) NULL
+    DValue     DECIMAL(20, 5) NULL
 );

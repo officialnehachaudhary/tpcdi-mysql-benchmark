@@ -1,0 +1,40 @@
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: tpcdi
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-local_tpcdi_root}
+    command: ["--local-infile=1"]
+    ports:
+      - "127.0.0.1:3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./sql/01_create_schema.sql:/docker-entrypoint-initdb.d/01-create-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  digen:
+    image: eclipse-temurin:8-jre
+    profiles: ["tools"]
+    working_dir: /repo
+    entrypoint: ["bash", "/repo/scripts/generate_tpcdi_data.sh"]
+    command: ["3"]
+    volumes:
+      - type: bind
+        source: ./tools/DIGen
+        target: /repo/tools/DIGen
+        read_only: true
+      - type: bind
+        source: ./data/tpcdi
+        target: /repo/data/tpcdi
+      - type: bind
+        source: ./scripts/generate_tpcdi_data.sh
+        target: /repo/scripts/generate_tpcdi_data.sh
+        read_only: true
+
+volumes:
+  mysql_data:

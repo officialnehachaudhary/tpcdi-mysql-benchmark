@@ -20,7 +20,7 @@ insert into DImessages
 
 select
 
-     CURRENT_TIMESTAMP as MessageDateAndTime
+     CURRENT_TIMESTAMP(3) as MessageDateAndTime
      ,case when BatchID is null then 0 else BatchID end as BatchID
      ,MessageSource
      ,MessageText 
@@ -96,7 +96,7 @@ select
      ,MessageType
      ,MessageData
 from (
-     select CURRENT_TIMESTAMP as MessageDateAndTime
+     select CURRENT_TIMESTAMP(3) as MessageDateAndTime
             ,max(BatchID) as BatchID
             ,'Phase Complete Record' as MessageSource
             ,'Batch Complete' as MessageText

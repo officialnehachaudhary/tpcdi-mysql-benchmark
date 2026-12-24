@@ -1,8 +1,10 @@
 # TPC toolkit (EULA: do not redistribute)
+.env
 
 
 # Generated data and logs
 data/
+results/
 *.log
 tools/DIGen/PDGF/logs/
 

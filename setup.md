@@ -2,6 +2,65 @@
 
 This guide covers the prerequisites, local environment configuration, MySQL database preparation, and source data generation using the official TPC-DI `DIGen.jar` utility.
 
+For the supported Python orchestration, current status, and safe cleanup
+instructions, use [README.md](README.md). Manual examples below are historical
+context and do not establish an end-to-end audit.
+
+---
+
+## Windows: WSL2 and Docker Desktop
+
+The macOS/Homebrew instructions below remain unchanged. On Windows, use WSL2 for the Linux shell and Docker Desktop for the MySQL and Java containers; Java and MySQL do not need to be installed in Windows.
+
+### 1. Enable WSL2
+
+In PowerShell, install or update WSL and check that the Ubuntu distribution uses version 2. Restart Windows if the installer requests it, then finish the Ubuntu first-run setup:
+
+```powershell
+wsl --install -d Ubuntu
+wsl --update
+wsl --list --verbose
+```
+
+If the listed Ubuntu version is `1`, switch it with `wsl --set-version Ubuntu 2`.
+
+### 2. Enable Docker Desktop integration
+
+In Docker Desktop settings, enable **Use the WSL 2 based engine**, then enable **Resources > WSL Integration > Ubuntu**. Start Docker Desktop. In the Ubuntu terminal, verify the integration:
+
+```bash
+docker version
+docker compose version
+```
+
+### 3. Start the project
+
+From PowerShell with the current directory set to the repository root, launch Ubuntu at that directory:
+
+```powershell
+$RepoPath = (Get-Location).Path
+wsl.exe --distribution Ubuntu --cd "$RepoPath"
+```
+
+Then start MySQL and generate the requested supported smoke-test dataset:
+
+```bash
+docker compose up -d --wait db
+docker compose --profile tools run --rm digen
+```
+
+The database schema is initialized automatically when the named MySQL volume is created for the first time. The generator is fixed to SF3 in Compose; DIGen v1.1.0 does not support SF1. The generator will refuse to overwrite a non-empty `data/tpcdi/sf3/` directory.
+
+Verify the result and database:
+
+```bash
+test -s data/tpcdi/sf3/digen_report.txt
+for batch in Batch1 Batch2 Batch3; do test -d "data/tpcdi/sf3/$batch" || exit 1; done
+docker compose exec db mysql -uroot -plocal_tpcdi_root -e "SELECT VERSION(), @@local_infile; SHOW TABLES FROM tpcdi;"
+```
+
+To stop MySQL without deleting its data, run `docker compose stop`. Do not use `docker compose down -v` unless you intend to remove the named database volume.
+
 ---
 
 ## 1. Prerequisites
@@ -46,10 +105,10 @@ tpcdi-mysql-benchmark/
 │   ├── generate_tpcdi_data.sh   # run DIGen for one scale factor
 │   └── load_audit.sh            # load all *_audit.csv into the Audit table
 ├── sql/
-│   ├── 01_create_schema.sql     # warehouse tables, DImessages, Audit, bench_timing
+│   ├── 01_create_schema.sql     # warehouse tables, DImessages and Audit
 │   ├── 02_validation_queries.sql# ordered dumps of every table (result comparison)
-│   ├── 03_Audit_queries.sql     # load batch-level *_audit.csv into Audit
-│   ├── 04_staging_schema.sql    # stg_hr staging table + load of Batch1/HR.csv
+│   ├── 03_Audit_queries.sql     # legacy zsh snippet, not an executable SQL query
+│   ├── 04_load_references.sql   # legacy reference loader with machine-specific paths
 │   ├── tpcdi_visibility_1.sql   # official visibility query 1 (TPC-DI kit)
 │   ├── tpcdi_visibility_2.sql   # official visibility query 2 (TPC-DI kit)
 │   └── tpcdi_validation.sql     # official validation query + phase complete record
@@ -99,10 +158,10 @@ TPC-DI ingestion relies heavily on bulk loading (`LOAD DATA LOCAL INFILE`) and l
    ```
    `@@local_infile` must be `1`; if it is `0`, `my.cnf` was not picked up.
 
-4. **Create the warehouse tables** (from the repository root; re-runnable, keeps `bench_timing`):
+4. **Create the warehouse tables** in an empty database (from the repository root):
    ```bash
    mysql -u root tpcdi < sql/01_create_schema.sql
-   mysql -u root tpcdi -e "SHOW TABLES;"   # 21 tables
+   mysql -u root tpcdi -e "SHOW TABLES;"   # 20 tables
    ```
 
 ---
@@ -182,17 +241,20 @@ data/tpcdi/sf4/
 
 ## 5. Next Steps
 
-`LOAD DATA LOCAL INFILE` paths in `sql/03` and `sql/04` are relative to the client's working directory, so those files are run from the data directory.
+The legacy `sql/04_load_references.sql` contains machine-specific paths and is
+not the portable loader. The Python modules `scripts.load_references` and
+`scripts.load_audit_data` accept `--sf` and a fresh run `--database`; they load
+data but do not perform the official audit. Their shared MySQL runner uses the
+running Compose `db` service.
 
 ```bash
-# 1. Warehouse schema (re-runnable; keeps bench_timing)
+# 1. Warehouse schema (requires an empty database)
 mysql -u root tpcdi < sql/01_create_schema.sql
 
 # 2. Expected audit values: all *_audit.csv -> Audit
 scripts/load_audit.sh 4 -u root tpcdi    # args after the SF go to the mysql client
 
-# 3. Staging (currently HR.csv only)
-(cd data/tpcdi/sf4 && mysql -u root --local-infile=1 tpcdi < ../../../sql/04_staging_schema.sql)
+# 3. Historical and incremental transformations are still being implemented.
 ```
 
 Then:
